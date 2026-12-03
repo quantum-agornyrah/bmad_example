@@ -1,0 +1,50 @@
+# Link Shortener — agreed stories in build order (adopted verbatim from the prd-epic Chunky story slice map).
+# next_id = 5
+
+[[entry]]
+id = 1
+type = "story"
+title = "Shorten & share"
+description = "Paste a long URL and get 3 short-link options — a random mix of short codes and readable slugs — pick one, copy it with one click, and a recipient clicking it lands on the original page. Invalid input is rejected up front and no link is created."
+verify = "In the running app: a pasted long URL yields 3 options (2 slugs + 1 code, or 2 codes + 1 slug); picking one copies it with a single click; a second browser or person clicking the short link lands on the original page; pasting a non-URL shows 'that doesn't look like a valid URL' and creates no link."
+covers = ["R1", "R2"]
+after = []
+hitl = false
+risk = "low"
+refine = true
+
+[[entry]]
+id = 2
+type = "story"
+title = "Make it yours"
+description = "Request your own short name instead of the generated options; a taken name is rejected and never overwrites an existing link."
+verify = "A custom-named link is created and redirects to its original; requesting an already-taken name is refused with a message and the existing link is untouched."
+covers = ["R3"]
+after = [1]
+hitl = false
+risk = "low"
+refine = true
+
+[[entry]]
+id = 3
+type = "story"
+title = "Manage your links"
+description = "See every link you've created (short URL, original URL, when made) and delete one; clicking a deleted link shows 'no longer active'."
+verify = "Created links appear in a list with short URL, original URL, and when made; deleting one removes it from the list and clicking it afterwards shows 'no longer active'."
+covers = ["R4"]
+after = [1]
+hitl = false
+risk = "low"
+refine = true
+
+[[entry]]
+id = 4
+type = "story"
+title = "Timebox & go paper"
+description = "Set a date a link stops working — after it, clicking shows 'this link has expired' — and any link can produce a scannable QR code. Closes with the full 'use it for real' pass over the whole app."
+verify = "A link past its expiry shows 'this link has expired' instead of the original; a QR code for a link scans on a phone and opens the short link; the 'use it for real' pass completes: a friend or second browser clicks a real shortened link and lands on the original, a phone scans a QR, a deleted link shows 'no longer active', an expired link shows 'this link has expired'."
+covers = ["R5", "R6", "R7"]
+after = [1, 3]
+hitl = false
+risk = "low"
+refine = true
