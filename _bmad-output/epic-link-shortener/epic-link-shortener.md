@@ -44,9 +44,11 @@ Anyone sharing a long URL gets a short link that is safe to send and that lands 
 
 ## References
 
-- prd — _bmad-output/epic-link-shortener/prd-epic-link-shortener/prd-epic-link-shortener.md (journeys, rules, chunky story slice map)
+- prd — _bmad-output/epic-link-shortener/prd-epic-link-shortener/prd-epic-link-shortener.md, journeys, rules, chunky story slice map
 
 ## Notes
 
 - Decision: 2026-12-03 — no user accounts in v1; "your links" means the links created in this app instance (single-user).
 - Decision: 2026-12-03 — split adopted verbatim from the prd-epic Chunky story slice map (S-1 → S-4); the R7 "use it for real" pass is owned by story 4.
+- Decision: 2026-12-03 — build order is 1 → 2 → 3 → 4: story 3 waits on story 2 (both extend the shared link model and resolver story 1 creates), story 4 waits on 3 (its final "use it for real" pass uses delete).
+- Decision: 2026-12-03 — risk is low on every ticket: a personal learning build; the worst case is reworking one feature.
