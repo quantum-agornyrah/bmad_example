@@ -1,6 +1,15 @@
 <script setup>
+// The whole UI. It talks to the backend with ONE plain web request — no IPC,
+// no Node in this file — because the server (link-shortener/server.js) both
+// serves this page and answers the API from the same origin:
+//   POST /api/shorten  {"url": "<long url>"}
+//     → 200 {"longUrl", "options": [{short, kind} ×3]}   — all 3 are saved links
+//     → 400 {"error": "that doesn't look like a valid URL"}
+//   opening http://localhost:3000/<short> redirects to the long URL (302).
 import { reactive, ref } from 'vue';
 
+// Must match INVALID_MESSAGE in server.js exactly — both strings are part of
+// the acceptance criteria; change them together.
 const INVALID_MESSAGE = "that doesn't look like a valid URL";
 const GENERIC_ERROR = 'Something went wrong. Please try again.';
 
