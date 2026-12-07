@@ -11,10 +11,13 @@
 //      file that IS our database.
 //   3. THE HTTP SERVER — the public face. A browser opens a connection on a
 //      port and sends a request line like `GET /a-very-long HTTP/1.1`; we
-//      answer with a status + headers + body. This server answers five
+//      answer with a status + headers + body. This server answers six
 //      kinds of requests:
-//        POST   /api/shorten       → create 3 short links — or 1 under your
-//                             own name, if you send a `custom` field (Vue form)
+//        POST   /api/shorten       → answer 3 short link PROPOSALS — or save 1
+//                             under your own name, if you send a `custom`
+//                             field (Vue form; only custom saves on the spot)
+//        POST   /api/links         → save the ONE link the client proposes —
+//                             clicking "Copy" on a proposal is what commits it
 //        GET    /api/links         → list every live link (the "Your links"
 //                             section of the Vue app reads this)
 //        DELETE /api/links/<short> → retire one link; its visitors then get
@@ -282,6 +285,9 @@ function shuffle(arr, rng) {
 // 2) JSON FILE STORE — data/links.json   (this file IS our database)
 // Shape: { "<short>": { longUrl, created: ISO-8601,
 //                       kind: 'code' | 'slug' | 'custom' } }
+// An entry only lands here once it has been COMMITTED: by a custom-name
+// request (typing a name is a commitment) or by POST /api/links (clicking
+// "Copy" on a generated proposal). The plain 3-option shorten never writes.
 // A DELETED link keeps a "tombstone" stub in place of its entry (ticket 3):
 // the same object plus `deleted: true`. The stub never redirects and never
 // appears in the list — it exists so visitors of the old short name get an
@@ -472,6 +478,42 @@ function fail500(res) {
 }
 
 /**
+ * Read a POST request's body and parse it as JSON — shared by BOTH POST
+ * handlers. Reading a body in raw Node is event-driven, because the body
+ * arrives in PIECES over the network:
+ *   'data' events → collect the pieces as they arrive
+ *   'end'  event  → the whole body is here; now work with it
+ * Resolves with the parsed object, or null for anything we can't use —
+ * empty body, malformed JSON, a JSON value that isn't an object — so a
+ * broken body simply "counts as empty input" and each handler answers its
+ * own standard 400. If the client runs away mid-request, 'end' never
+ * fires: the promise simply stays pending and nothing is ever answered.
+ */
+function readJsonBody(req) {
+  return new Promise((resolve) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+      if (body.length > 1_000_000) {
+        // 1 MB cap: a junk/malicious client can't make us buffer forever.
+        req.destroy(); // runaway body — drop the connection
+      }
+    });
+    req.on('error', () => {
+      // body read aborted (e.g. we destroyed it above): nothing to answer
+    });
+    req.on('end', () => {
+      try {
+        const parsed = JSON.parse(body || ''); // '' would throw → the null below
+        resolve(parsed && typeof parsed === 'object' ? parsed : null);
+      } catch {
+        resolve(null); // malformed JSON → treated as empty input
+      }
+    });
+  });
+}
+
+/**
  * Is this path a candidate short link? Short names are ONE segment:
  *   '/abcde' → 'abcde'
  *   '/' (app root) and '/assets/app.js' (multi-segment) → null
@@ -547,99 +589,136 @@ function createServer({ store, file = DATA_FILE }) {
   /**
    * POST /api/shorten — the "shorten" endpoint the Vue form calls.
    * Two modes, one route:
-   *   {"url": "https://…"}                    → 200 with 3 generated options
-   *   {"url": "https://…", "custom": "name"}  → 200 with that one name (409
+   *   {"url": "https://…"}                   → 200 with 3 generated OPTIONS —
+   *     proposals only: this stores NOTHING. The client commits the one it
+   *     likes later, with POST /api/links (user decision 2026-12-07: links
+   *     are created on commitment, not on generation)
+   *   {"url": "https://…", "custom": "name"} → 200 with that one name (409
    *     if taken, 400 if malformed — the URL is checked first, so a bad URL
-   *     always answers with the URL message)
-   *
-   * Reading a request body in raw Node is event-driven, because the body
-   * arrives in PIECES over the network:
-   *   'data' events → collect the pieces as they arrive
-   *   'end'  event  → the whole body is here; now work with it
+   *     always answers with the URL message). Typing a name IS a commitment,
+   *     so custom requests save immediately, exactly as before.
    */
-  function handleShorten(req, res) {
-    let body = '';
-    req.on('data', (chunk) => {
-      body += chunk;
-      if (body.length > 1_000_000) {
-        // 1 MB cap: a junk/malicious client can't make us buffer forever.
-        req.destroy(); // runaway body — drop the connection
-      }
-    });
-    req.on('end', () => {
+  async function handleShorten(req, res) {
+    try {
+      const parsed = await readJsonBody(req); // null = empty/unreadable body
       if (res.writableEnded) return; // connection already answered/gone
-      try {
-        let input = '';
-        let requested; // custom name as sent; undefined = "no custom mode"
-        try {
-          // We expect {"url": "https://…"} plus an optional
-          // {"custom": "myproject"}. Anything we can't read as JSON (or
-          // without a string url field) simply counts as empty input, which
-          // validateUrl rejects with the standard 400 below. A custom field
-          // that is missing or not a string means "no custom name" — the
-          // 3-option path runs. ANY string, even blank, enters custom mode:
-          // a blank name then fails validateCustomName and gets the exact
-          // 400 answer, instead of silently creating 3 links nobody asked for.
-          const parsed = JSON.parse(body || '');
-          if (parsed && typeof parsed.url === 'string') input = parsed.url;
-          if (parsed && typeof parsed.custom === 'string') requested = parsed.custom;
-        } catch {
-          input = ''; // malformed JSON → treated as not a valid URL
-        }
-        const url = validateUrl(input);
-        if (!url) {
-          return sendJson(res, 400, { error: INVALID_MESSAGE }); // nothing saved
-        }
-        const longUrl = input.trim();
-
-        // --- custom-name mode: the client asked for ONE exact name ----------
-        if (requested !== undefined) {
-          const name = validateCustomName(requested);
-          if (!name) {
-            return sendJson(res, 400, { error: CUSTOM_NAME_MESSAGE }); // nothing saved
-          }
-          // The "never overwrite" promise, in one line: we only READ the
-          // store here and answer 409 BEFORE any write — a rejected request
-          // never touches the store object or the disk file. The read uses
-          // Object.hasOwn, not store[name]: the store is a plain object, so
-          // a plain lookup also sees INHERITED properties — a free name like
-          // 'constructor' would otherwise look taken. hasOwn counts only
-          // links we actually saved. A deleted link's tombstone stub does
-          // NOT count either: a deleted name is FREE again, and the fresh
-          // entry written below simply replaces the stub. The value guard
-          // (store[name] && …) is the same one the other store lookups use:
-          // a hand-edited data file can hold a null entry, and that counts
-          // as "no link here" — free name — instead of crashing the request
-          // into a 500.
-          if (Object.hasOwn(store, name) && store[name] && store[name].deleted !== true) {
-            return sendJson(res, 409, { error: TAKEN_MESSAGE });
-          }
-          // Free: store it in the SAME shape as generated links (kind gains
-          // the value 'custom'), so redirects and future tickets see it for free.
-          store[name] = { longUrl, created: new Date().toISOString(), kind: 'custom' };
-          saveStore(store, file); // on disk BEFORE we answer — a 200 means saved
-          return sendJson(res, 200, { longUrl, custom: { short: name, kind: 'custom' } });
-        }
-        // --- no custom name: the original 3-option path, untouched ----------
-        // Generate 3 options, excluding every short name we already have.
-        const options = generateOptions(longUrl, new Set(Object.keys(store)));
-        const created = new Date().toISOString();
-        // ALL THREE options are stored as real links — "picking" one only
-        // decides which one you copy.
-        for (const option of options) {
-          store[option.short] = { longUrl, created, kind: option.kind };
-        }
-        saveStore(store, file); // on disk BEFORE we answer — a 200 means saved
-        sendJson(res, 200, { longUrl, options });
-      } catch {
-        // e.g. saveStore failing (disk full, read-only data dir): 500 this
-        // request instead of crashing the process (see fail500)
-        fail500(res);
+      let input = '';
+      let requested; // custom name as sent; undefined = "no custom mode"
+      // We expect {"url": "https://…"} plus an optional {"custom": "myproject"}.
+      // Anything readJsonBody couldn't parse (or without a string url field)
+      // simply counts as empty input, which validateUrl rejects with the
+      // standard 400 below. A custom field that is missing or not a string
+      // means "no custom name" — the 3-option path runs. ANY string, even
+      // blank, enters custom mode: a blank name then fails validateCustomName
+      // and gets the exact 400 answer, instead of silently answering 3 links
+      // nobody asked for.
+      if (parsed && typeof parsed.url === 'string') input = parsed.url;
+      if (parsed && typeof parsed.custom === 'string') requested = parsed.custom;
+      const url = validateUrl(input);
+      if (!url) {
+        return sendJson(res, 400, { error: INVALID_MESSAGE }); // nothing saved
       }
-    });
-    req.on('error', () => {
-      // body read aborted (e.g. we destroyed it above): nothing to answer
-    });
+      const longUrl = input.trim();
+
+      // --- custom-name mode: the client asked for ONE exact name ----------
+      if (requested !== undefined) {
+        const name = validateCustomName(requested);
+        if (!name) {
+          return sendJson(res, 400, { error: CUSTOM_NAME_MESSAGE }); // nothing saved
+        }
+        // The "never overwrite" promise, in one line: we only READ the
+        // store here and answer 409 BEFORE any write — a rejected request
+        // never touches the store object or the disk file. The read uses
+        // Object.hasOwn, not store[name]: the store is a plain object, so
+        // a plain lookup also sees INHERITED properties — a free name like
+        // 'constructor' would otherwise look taken. hasOwn counts only
+        // links we actually saved. A deleted link's tombstone stub does
+        // NOT count either: a deleted name is FREE again, and the fresh
+        // entry written below simply replaces the stub. The value guard
+        // (store[name] && …) is the same one the other store lookups use:
+        // a hand-edited data file can hold a null entry, and that counts
+        // as "no link here" — free name — instead of crashing the request
+        // into a 500.
+        if (Object.hasOwn(store, name) && store[name] && store[name].deleted !== true) {
+          return sendJson(res, 409, { error: TAKEN_MESSAGE });
+        }
+        // Free: store it in the SAME shape as generated links (kind gains
+        // the value 'custom'), so redirects and future tickets see it for free.
+        store[name] = { longUrl, created: new Date().toISOString(), kind: 'custom' };
+        saveStore(store, file); // on disk BEFORE we answer — a 200 means saved
+        return sendJson(res, 200, { longUrl, custom: { short: name, kind: 'custom' } });
+      }
+      // --- no custom name: 3 PROPOSALS, nothing stored ---------------------
+      // Generate 3 options, avoiding every short name we already have. They
+      // are PROPOSALS, not links: nothing goes into the store or to disk.
+      // Clicking "Copy" on one posts it to POST /api/links — THAT is the
+      // commitment that makes it a real link.
+      const options = generateOptions(longUrl, new Set(Object.keys(store)));
+      sendJson(res, 200, { longUrl, options });
+    } catch {
+      // e.g. saveStore failing (disk full, read-only data dir): 500 this
+      // request instead of crashing the process (see fail500)
+      fail500(res);
+    }
+  }
+
+  /**
+   * POST /api/links — commit the ONE link the client proposes (the Copy
+   * click on an option). The client sends {"short", "longUrl", "kind"}; any
+   * name is allowed that a custom name is: validateCustomName checks it, so
+   * no 'api', no malformed names, no taking a LIVE name for a DIFFERENT URL.
+   * Answers:
+   *   400 INVALID_MESSAGE      missing/unreadable/invalid longUrl
+   *   400 CUSTOM_NAME_MESSAGE  malformed short, unknown kind, missing field
+   *   409 TAKEN_MESSAGE        name live with a different longUrl — nothing touched
+   *   200 {saved:{short,kind}} the entry is on disk BEFORE the answer
+   * Saving the SAME name + SAME URL again is idempotent: 200 with NO write,
+   * so the disk file stays byte-identical. A tombstoned name is FREE again:
+   * the fresh entry simply replaces the stub.
+   */
+  async function handleSaveLink(req, res) {
+    try {
+      const parsed = await readJsonBody(req); // null = empty/unreadable body
+      if (res.writableEnded) return; // connection already answered/gone
+      // Pull the three fields defensively: a missing or wrong-typed field
+      // reads as '', which the validators below reject with the exact 400.
+      const proposed = typeof parsed?.short === 'string' ? parsed.short : '';
+      const longUrlInput = typeof parsed?.longUrl === 'string' ? parsed.longUrl : '';
+      const kind = typeof parsed?.kind === 'string' ? parsed.kind : '';
+      // Same check order as the custom flow: the URL first, so a bad URL
+      // always answers with the URL message.
+      const url = validateUrl(longUrlInput);
+      if (!url) {
+        return sendJson(res, 400, { error: INVALID_MESSAGE }); // nothing saved
+      }
+      const name = validateCustomName(proposed);
+      if (!name) {
+        return sendJson(res, 400, { error: CUSTOM_NAME_MESSAGE }); // nothing saved
+      }
+      if (kind !== 'code' && kind !== 'slug' && kind !== 'custom') {
+        return sendJson(res, 400, { error: CUSTOM_NAME_MESSAGE }); // nothing saved
+      }
+      const longUrl = longUrlInput.trim();
+      // Same hasOwn/value-guard reading as everywhere else (see handleShorten):
+      // only entries WE saved that are not tombstones count as "live".
+      if (Object.hasOwn(store, name) && store[name] && store[name].deleted !== true) {
+        if (store[name].longUrl === longUrl) {
+          // Already saved exactly this: idempotent 200, NO write — the disk
+          // file must stay byte-identical.
+          return sendJson(res, 200, { saved: { short: name, kind: store[name].kind } });
+        }
+        return sendJson(res, 409, { error: TAKEN_MESSAGE }); // nothing touched
+      }
+      // Free name (never used, or a deleted name's stub): save it in the
+      // SAME shape as custom links, on disk BEFORE we answer.
+      store[name] = { longUrl, created: new Date().toISOString(), kind };
+      saveStore(store, file); // on disk BEFORE we answer — a 200 means saved
+      return sendJson(res, 200, { saved: { short: name, kind } });
+    } catch {
+      // e.g. saveStore failing (disk full, read-only data dir): 500 this
+      // request instead of crashing the process (see fail500)
+      fail500(res);
+    }
   }
 
   /**
@@ -746,6 +825,10 @@ function createServer({ store, file = DATA_FILE }) {
     }
     try {
       if (req.method === 'POST' && pathname === '/api/shorten') return handleShorten(req, res);
+      // The save route sits right next to /api/shorten: POST /api/links is
+      // the "Copy commits one proposal" endpoint. The 405 allow list below
+      // already covers POST, so nothing else needs to know about it.
+      if (req.method === 'POST' && pathname === '/api/links') return handleSaveLink(req, res);
       // The two "manage your links" routes (ticket 3) MUST be matched before
       // handleGet: otherwise GET /api/links would fall into the redirect
       // logic, which would read 'links' as a short name. Same reason 'api'

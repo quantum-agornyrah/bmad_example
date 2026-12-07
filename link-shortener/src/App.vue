@@ -3,10 +3,19 @@
 // no Node in this file — because the server (link-shortener/server.js) both
 // serves this page and answers the API from the same origin:
 //   POST /api/shorten  {"url": "<long url>", "custom"?: "<your own name>"}
-//     → 200 {"longUrl", "options": [{short, kind} ×3]}  — no custom asked for
+//     → 200 {"longUrl", "options": [{short, kind} ×3]}  — no custom asked for:
+//       three PROPOSALS only, nothing is stored yet (user decision 2026-12-07:
+//       links are created on commitment — the Copy click below is the commit)
 //     → 200 {"longUrl", "custom": {short, kind}}        — custom name accepted
+//       AND saved on the spot (typing a name is already a commitment)
 //     → 400 {"error": …} invalid URL or malformed custom name
 //     → 409 {"error": …} that custom name is already taken
+//   POST /api/links  {"short", "longUrl", "kind"}  — save the ONE proposal
+//     the user committed by clicking Copy:
+//     → 200 {"saved": {short, kind}} — on disk; re-sending the SAME name +
+//       SAME url answers 200 again without touching anything (idempotent)
+//     → 400 {"error": …} malformed name / unknown kind / invalid url
+//     → 409 {"error": …} that name went live (another window?) with another url
 //   GET /api/links     → 200 {"links": [{short, longUrl, created, kind}…]}
 //                        every LIVE link, newest first (the "Your links" list)
 //   DELETE /api/links/<short>
@@ -33,6 +42,9 @@ const customName = ref('');
 const error = ref('');
 const errorVisible = ref(false);
 const options = ref([]);
+// the long URL of the most recent shorten answer — every option on screen
+// was generated for it, and it is what a Copy click proposes to save
+const lastLongUrl = ref('');
 // every live link in the store, newest first — the "Your links" section
 const links = ref([]);
 // short name → 'Copied!' / 'Copy failed', cleared after 2s
@@ -96,13 +108,15 @@ async function submit(event) {
     return;
   }
   errorVisible.value = false;
+  lastLongUrl.value = data.longUrl; // what a Copy click on these options saves
   options.value = data.options.map((option) => ({
     short: option.short,
     kind: option.kind,
     // this page is served from http://localhost:3000, so origin is the base
     full: location.origin + '/' + option.short,
   }));
-  loadLinks(); // the new links are in the store — keep "Your links" fresh
+  // deliberately NO loadLinks() here: plain shortening stores nothing —
+  // "Your links" only changes when a Copy click commits an option.
 }
 
 // Second row: "make it yours" — ask for ONE exact name for whatever URL is
@@ -146,6 +160,7 @@ async function submitCustom(event) {
     return;
   }
   errorVisible.value = false;
+  lastLongUrl.value = data.longUrl; // so Copy on this option hits the idempotent 200
   const option = {
     short: data.custom.short,
     kind: data.custom.kind, // 'custom' — the badge span renders it for free
@@ -193,12 +208,59 @@ async function removeLink(link) {
   await loadLinks();
 }
 
+// The Copy button IS the commitment: clicking it saves this proposal via
+// POST /api/links and only then copies. Saving comes first on purpose — the
+// link is stored even if the clipboard itself fails ("Copy failed" feedback
+// plus a saved link), because an announced-but-unsaved link would contradict
+// "links are created on commitment".
 async function copyOption(option) {
+  const saved = await saveOption(option);
+  if (!saved) return; // 400/409/network: the message is already in the error refs
   const ok = await copyText(option.full);
   copied[option.short] = ok ? 'Copied!' : 'Copy failed';
   setTimeout(() => {
     delete copied[option.short];
   }, 2000);
+  loadLinks(); // the link is in the store now — keep "Your links" fresh
+}
+
+// Save ONE proposed option (POST /api/links). True = committed (200, also
+// covers the idempotent re-save of an already-saved custom entry); false =
+// the error refs now carry the message and NOTHING was copied or listed.
+// Stale-text lesson, same as the forms: the branches own the exact wording,
+// nothing is shown until a branch actually needs it.
+async function saveOption(option) {
+  let res;
+  try {
+    res = await fetch('/api/links', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        short: option.short,
+        longUrl: lastLongUrl.value,
+        kind: option.kind,
+      }),
+    });
+  } catch {
+    // network failure (server not reachable)
+    error.value = GENERIC_ERROR;
+    errorVisible.value = true;
+    return false;
+  }
+
+  if (res.status === 200) return true;
+  if (res.status === 400 || res.status === 409) {
+    // The server owns the exact wording; fall back to the local copy if a
+    // response ever arrives without a usable message.
+    const data = await res.json().catch(() => null);
+    const fromServer = data && typeof data.error === 'string' ? data.error : '';
+    error.value = fromServer || (res.status === 409 ? TAKEN_MESSAGE : CUSTOM_NAME_MESSAGE);
+    errorVisible.value = true;
+    return false;
+  }
+  error.value = GENERIC_ERROR;
+  errorVisible.value = true;
+  return false;
 }
 
 // One-click copy: Clipboard API first (localhost is a secure context),
@@ -258,7 +320,10 @@ function fallbackCopy(text) {
 
     <section v-if="options.length">
       <h2>Your short links</h2>
-      <p class="hint">Every option is a real link — pick the one you like and copy it.</p>
+      <p class="hint">
+        Copy the one you like — copying is what saves it as a real link.
+        Unpicked options are only suggestions.
+      </p>
       <ul class="options">
         <li v-for="option in options" :key="option.short">
           <a :href="'/' + option.short">{{ option.full }}</a>

@@ -51,11 +51,26 @@ async function shorten(base, url, custom) {
   return { status: res.status, body };
 }
 
+/**
+ * POST /api/links — commit ONE proposed link (what the Copy click does).
+ * `payload` is sent verbatim, so malformed-save tests can omit fields.
+ */
+async function saveLink(base, payload) {
+  const res = await fetch(`${base}/api/links`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  const body = await res.json().catch(() => null);
+  return { status: res.status, body };
+}
+
 // ---------------------------------------------------------------------------
-// I/O matrix row 1: shorten a valid URL
+// I/O matrix row 1: shorten a valid URL — 3 PROPOSALS, nothing stored
+// (user decision 2026-12-07: links are created on commitment, not here)
 // ---------------------------------------------------------------------------
 
-test('POST a valid URL returns 200 with exactly 3 options, all 3 persisted', async (t) => {
+test('POST a valid URL returns 200 with exactly 3 unique options and stores nothing', async (t) => {
   const store = {};
   const { server, base } = await startApp(store);
   teardown(t, server);
@@ -64,19 +79,17 @@ test('POST a valid URL returns 200 with exactly 3 options, all 3 persisted', asy
   const { status, body } = await shorten(base, longUrl);
 
   assert.equal(status, 200);
+  assert.equal(body.longUrl, longUrl);
   assert.ok(Array.isArray(body.options));
   assert.equal(body.options.length, 3);
   assert.equal(new Set(body.options.map((o) => o.short)).size, 3);
-
-  // every option is a real persisted link with the documented store shape
-  assert.equal(Object.keys(store).length, 3);
   for (const option of body.options) {
-    const entry = store[option.short];
-    assert.ok(entry, `${option.short} missing from the store`);
-    assert.equal(entry.longUrl, longUrl);
-    assert.ok(!Number.isNaN(Date.parse(entry.created)), 'created is ISO-8601');
-    assert.ok(['code', 'slug'].includes(entry.kind));
+    assert.ok(['code', 'slug'].includes(option.kind), `${option.short} has an odd kind`);
   }
+
+  // the options are only PROPOSALS: store and disk stay completely untouched
+  assert.deepEqual(store, {});
+  assert.ok(!fs.existsSync(TEMP_FILE), 'nothing must be written to disk');
 });
 
 // ---------------------------------------------------------------------------
@@ -114,7 +127,8 @@ test('POST empty input returns 400 with the same message and leaves the store un
 });
 
 // ---------------------------------------------------------------------------
-// I/O matrix row 4: redirect an existing short
+// I/O matrix row 4: redirect a SAVED short (proposals redirect only once a
+// Copy click has committed them — see POST /api/links below)
 // ---------------------------------------------------------------------------
 
 test('GET an existing short returns 302 with Location exactly the original URL', async (t) => {
@@ -126,11 +140,25 @@ test('GET an existing short returns 302 with Location exactly the original URL',
   const { status, body } = await shorten(base, longUrl);
   assert.equal(status, 200);
 
-  for (const option of body.options) {
-    const res = await fetch(`${base}/${encodeURIComponent(option.short)}`, { redirect: 'manual' });
-    assert.equal(res.status, 302, `expected 302 for ${option.short}`);
-    assert.equal(res.headers.get('location'), longUrl);
-    await res.body.cancel();
+  // commit ONE option (the Copy click); only saved links redirect
+  const savedOption = body.options[0];
+  const save = await saveLink(base, {
+    short: savedOption.short,
+    longUrl,
+    kind: savedOption.kind,
+  });
+  assert.equal(save.status, 200);
+
+  const res = await fetch(`${base}/${encodeURIComponent(savedOption.short)}`, { redirect: 'manual' });
+  assert.equal(res.status, 302, `expected 302 for ${savedOption.short}`);
+  assert.equal(res.headers.get('location'), longUrl);
+  await res.body.cancel();
+
+  // the two UNPICKED proposals were never stored: their anchors honestly 404
+  for (const option of body.options.slice(1)) {
+    const unpicked = await fetch(`${base}/${encodeURIComponent(option.short)}`, { redirect: 'manual' });
+    assert.equal(unpicked.status, 404, `${option.short} was never committed`);
+    assert.match(await unpicked.text(), /no such link/);
   }
 });
 
@@ -151,10 +179,11 @@ test('GET an unknown short returns 404 with a "no such link" page', async (t) =>
 });
 
 // ---------------------------------------------------------------------------
-// I/O matrix row 6: duplicate long URL
+// I/O matrix row 6: duplicate long URL — every call answers fresh PROPOSALS,
+// nothing is ever stored
 // ---------------------------------------------------------------------------
 
-test('shortening the same long URL again creates a fresh batch of 3 new options', async (t) => {
+test('shortening the same long URL again answers a fresh batch of 3 options and still stores nothing', async (t) => {
   const store = {};
   const { server, base } = await startApp(store);
   teardown(t, server);
@@ -166,13 +195,11 @@ test('shortening the same long URL again creates a fresh batch of 3 new options'
   assert.equal(first.status, 200);
   assert.equal(second.status, 200);
   assert.equal(second.body.options.length, 3);
+  assert.equal(new Set(second.body.options.map((o) => o.short)).size, 3);
 
-  const firstShorts = new Set(first.body.options.map((o) => o.short));
-  for (const option of second.body.options) {
-    assert.ok(!firstShorts.has(option.short), `${option.short} reuses a short from the first batch`);
-  }
-  // both batches persisted: 6 distinct links total
-  assert.equal(Object.keys(store).length, 6);
+  // batches are proposals only: even of the SAME url twice, nothing is stored
+  assert.deepEqual(store, {});
+  assert.ok(!fs.existsSync(TEMP_FILE), 'nothing must be written to disk');
 });
 
 // ---------------------------------------------------------------------------
@@ -341,18 +368,31 @@ test('GET /api/links lists every live link with the documented shape, newest fir
   await sleep(5); // keep the created timestamps strictly apart
   await shorten(base, 'https://example.com/second', 'second-link');
   await sleep(5);
-  const batch = await shorten(base, 'https://example.com/batch'); // 3 newer links
+  const batch = await shorten(base, 'https://example.com/batch'); // 3 proposals
+  assert.equal(batch.status, 200);
+  // commit all 3 options the way the Copy click does — nothing is listed
+  // before this, and the sleeps keep the saved timestamps strictly apart
+  for (const option of batch.body.options) {
+    const save = await saveLink(base, {
+      short: option.short,
+      longUrl: 'https://example.com/batch',
+      kind: option.kind,
+    });
+    assert.equal(save.status, 200);
+    await sleep(5);
+  }
 
   const { status, body } = await listLinks(base);
   assert.equal(status, 200);
   assert.equal(body.links.length, 5);
 
-  // newest first: the fresh 3-option batch leads, then second, then first.
-  // (The three batch links share one timestamp — their tie order is not part
-  // of the spec, so only their SET is pinned here.)
+  // newest first: the three saved batch links lead, in REVERSE commit order
+  // (they now have distinct timestamps — strict order, no tie to allow for),
+  // then second-link, then first-link.
+  const batchShorts = batch.body.options.map((o) => o.short);
   assert.deepEqual(
-    body.links.slice(0, 3).map((l) => l.short).sort(),
-    batch.body.options.map((o) => o.short).sort(),
+    body.links.slice(0, 3).map((l) => l.short),
+    batchShorts.slice().reverse(),
   );
   assert.equal(body.links[3].short, 'second-link');
   assert.equal(body.links[4].short, 'first-link');
@@ -490,4 +530,217 @@ test('a deleted name is free again: a custom request replaces the tombstone with
   const list = await listLinks(base);
   assert.deepEqual(list.body.links.map((l) => l.short), ['re-used']);
   assert.equal(list.body.links[0].longUrl, newUrl);
+});
+
+// ---------------------------------------------------------------------------
+// Save-on-copy (plan save-on-copy): POST /api/links commits ONE proposal —
+// the Copy click is where a link is created. One test per I/O matrix row.
+// ---------------------------------------------------------------------------
+
+test('a plain shorten leaves an existing store and disk byte-identical', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  // seed one committed link so there IS a disk file to compare against
+  await shorten(base, 'https://example.com/seed', 'seed');
+  const storeSnapshot = JSON.parse(JSON.stringify(store));
+  const diskBefore = fs.readFileSync(TEMP_FILE);
+
+  const { status, body } = await shorten(base, 'https://example.com/proposal');
+  assert.equal(status, 200);
+  assert.equal(body.options.length, 3);
+
+  assert.deepEqual(store, storeSnapshot, 'the store must be untouched');
+  assert.deepEqual(fs.readFileSync(TEMP_FILE), diskBefore, 'disk file must be byte-identical');
+});
+
+test('POST /api/links saves one proposed option: 200, persisted, listed, 302', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const longUrl = 'https://example.com/to-save';
+  const { body } = await shorten(base, longUrl);
+  const option = body.options[0];
+
+  const { status, body: saved } = await saveLink(base, {
+    short: option.short,
+    longUrl,
+    kind: option.kind,
+  });
+  assert.equal(status, 200);
+  assert.deepEqual(saved, { saved: { short: option.short, kind: option.kind } });
+
+  // the documented store shape, in memory AND on disk before the 200 went out
+  const entry = store[option.short];
+  assert.ok(entry, `${option.short} missing from the store`);
+  assert.equal(entry.longUrl, longUrl);
+  assert.equal(entry.kind, option.kind);
+  assert.ok(!Number.isNaN(Date.parse(entry.created)), 'created is ISO-8601');
+  const onDisk = JSON.parse(fs.readFileSync(TEMP_FILE, 'utf8'));
+  assert.deepEqual(onDisk[option.short], entry);
+
+  // listed in "Your links"…
+  const list = await listLinks(base);
+  assert.deepEqual(list.body.links.map((l) => l.short), [option.short]);
+
+  // …and redirecting with the exact Location
+  const res = await fetch(`${base}/${encodeURIComponent(option.short)}`, { redirect: 'manual' });
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('location'), longUrl);
+  await res.body.cancel();
+});
+
+test('saving the same name + same URL again answers 200 and leaves disk byte-identical', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  // a custom request already committed the link; re-saving the SAME
+  // name + URL (like Copy on a custom option does) must not write again
+  const longUrl = 'https://example.com/committed';
+  await shorten(base, longUrl, 'alpha');
+  const storeSnapshot = JSON.parse(JSON.stringify(store));
+  const diskBefore = fs.readFileSync(TEMP_FILE);
+
+  const { status, body } = await saveLink(base, { short: 'alpha', longUrl, kind: 'custom' });
+  assert.equal(status, 200);
+  assert.deepEqual(body, { saved: { short: 'alpha', kind: 'custom' } });
+
+  assert.deepEqual(store, storeSnapshot, 'idempotent save must not touch the store');
+  assert.deepEqual(fs.readFileSync(TEMP_FILE), diskBefore, 'disk file must be byte-identical');
+
+  // once more, for good measure: Copy clicked twice in a row
+  const again = await saveLink(base, { short: 'alpha', longUrl, kind: 'custom' });
+  assert.equal(again.status, 200);
+  assert.deepEqual(fs.readFileSync(TEMP_FILE), diskBefore, 'still byte-identical');
+});
+
+test('POST /api/links for a taken name with a DIFFERENT url 409s — store and disk byte-identical', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const firstUrl = 'https://example.com/first';
+  const { body } = await shorten(base, firstUrl);
+  const option = body.options[0];
+  const first = await saveLink(base, { short: option.short, longUrl: firstUrl, kind: option.kind });
+  assert.equal(first.status, 200);
+  const storeSnapshot = JSON.parse(JSON.stringify(store));
+  const diskBefore = fs.readFileSync(TEMP_FILE);
+
+  // name went live meanwhile (another window?) with ANOTHER url: refuse, never overwrite
+  const { status, body: denied } = await saveLink(base, {
+    short: option.short,
+    longUrl: 'https://example.com/second',
+    kind: option.kind,
+  });
+  assert.equal(status, 409);
+  assert.equal(denied.error, TAKEN_MESSAGE);
+  assert.deepEqual(store, storeSnapshot);
+  assert.deepEqual(fs.readFileSync(TEMP_FILE), diskBefore, 'disk file must be byte-identical');
+
+  // the live link still redirects to ITS own original
+  const res = await fetch(`${base}/${encodeURIComponent(option.short)}`, { redirect: 'manual' });
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('location'), firstUrl);
+  await res.body.cancel();
+});
+
+test('POST /api/links on a tombstoned name replaces the stub with a fresh link', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  await shorten(base, 'https://example.com/old', 're-copied');
+  assert.equal((await deleteLink(base, 're-copied')).status, 200);
+
+  // a deleted name is FREE again — same rules as any free name: 200, not 409
+  const newUrl = 'https://example.com/new';
+  const { status, body } = await saveLink(base, { short: 're-copied', longUrl: newUrl, kind: 'custom' });
+  assert.equal(status, 200);
+  assert.deepEqual(body, { saved: { short: 're-copied', kind: 'custom' } });
+  assert.equal(store['re-copied'].deleted, undefined, 'tombstone must be gone');
+  assert.equal(store['re-copied'].longUrl, newUrl);
+
+  // redirects to the NEW original again and is listed again
+  const res = await fetch(`${base}/re-copied`, { redirect: 'manual' });
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('location'), newUrl);
+  await res.body.cancel();
+  const list = await listLinks(base);
+  assert.deepEqual(list.body.links.map((l) => l.short), ['re-copied']);
+});
+
+test('POST /api/links rejects malformed proposals with the exact 400 — nothing stored', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const valid = 'https://example.com/x';
+  const cases = [
+    // malformed or reserved short → the name message
+    [{ short: 'my project!', longUrl: valid, kind: 'code' }, CUSTOM_NAME_MESSAGE],
+    [{ short: 'api', longUrl: valid, kind: 'code' }, CUSTOM_NAME_MESSAGE],
+    [{ short: 'a', longUrl: valid, kind: 'code' }, CUSTOM_NAME_MESSAGE],
+    [{ short: '-lead', longUrl: valid, kind: 'code' }, CUSTOM_NAME_MESSAGE],
+    // missing short → also the name message
+    [{ longUrl: valid, kind: 'code' }, CUSTOM_NAME_MESSAGE],
+    // invalid longUrl → the URL message
+    [{ short: 'good-name', longUrl: 'not a link', kind: 'code' }, INVALID_MESSAGE],
+    [{ short: 'good-name', kind: 'code' }, INVALID_MESSAGE], // missing longUrl
+    // unknown or missing kind → the name message
+    [{ short: 'good-name', longUrl: valid, kind: 'magic' }, CUSTOM_NAME_MESSAGE],
+    [{ short: 'good-name', longUrl: valid }, CUSTOM_NAME_MESSAGE],
+  ];
+  for (const [payload, message] of cases) {
+    const { status, body } = await saveLink(base, payload);
+    assert.equal(status, 400, `expected 400 for ${JSON.stringify(payload)}`);
+    assert.equal(body.error, message);
+  }
+
+  // malformed JSON counts as empty input — the shorten handler's rule, kept
+  // identical here: the missing longUrl answers with the URL message
+  const res = await fetch(`${base}/api/links`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: 'not json at all',
+  });
+  assert.equal(res.status, 400);
+  assert.equal((await res.json()).error, INVALID_MESSAGE);
+
+  assert.deepEqual(store, {});
+  assert.ok(!fs.existsSync(TEMP_FILE), 'nothing must be written to disk');
+});
+
+test('custom shorten still saves immediately, and Copy on it answers idempotent 200', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  // typing a name is already a commitment — story 2 behavior, unchanged
+  const longUrl = 'https://example.com/custom-flow';
+  const { status, body } = await shorten(base, longUrl, 'myproject');
+  assert.equal(status, 200);
+  assert.deepEqual(body.custom, { short: 'myproject', kind: 'custom' });
+
+  // persisted immediately (store + disk), listed, and redirecting
+  assert.equal(store.myproject.kind, 'custom');
+  assert.equal(store.myproject.longUrl, longUrl);
+  const onDisk = JSON.parse(fs.readFileSync(TEMP_FILE, 'utf8'));
+  assert.equal(onDisk.myproject.longUrl, longUrl);
+  const list = await listLinks(base);
+  assert.deepEqual(list.body.links.map((l) => l.short), ['myproject']);
+  const res = await fetch(`${base}/myproject`, { redirect: 'manual' });
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('location'), longUrl);
+  await res.body.cancel();
+
+  // Copy on the custom option posts the SAME name + URL: 200, no rewrite
+  const diskBefore = fs.readFileSync(TEMP_FILE);
+  const copy = await saveLink(base, { short: 'myproject', longUrl, kind: 'custom' });
+  assert.equal(copy.status, 200);
+  assert.deepEqual(copy.body, { saved: { short: 'myproject', kind: 'custom' } });
+  assert.deepEqual(fs.readFileSync(TEMP_FILE), diskBefore, 'disk file must be byte-identical');
 });
