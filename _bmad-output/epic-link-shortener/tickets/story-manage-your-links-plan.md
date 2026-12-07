@@ -8,9 +8,9 @@ baseline_revision: '7e9f8c917e04527a4dccaaed154b067e1dead0fb'
 route: full
 route_source: pinned
 risk: low
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: [AGENTS.md]
 ---
@@ -59,7 +59,7 @@ context: [AGENTS.md]
 
 - `link-shortener/server.js` — the change point. Router inside `createServer`: add `GET /api/links` and `DELETE /api/links/<short>` branches BEFORE the existing `handleGet` call (the `/api/…` paths must never reach the store-lookup redirect logic; `shortNameFromPath` would otherwise treat `links` as a short name). Update the 405 `allow` header to include DELETE. Reuse unchanged: `sendJson`, `saveStore`, `fail500`, `Object.hasOwn` lookup pattern. `handleGet` and `tryServeStatic` otherwise untouched.
 - `link-shortener/src/App.vue` — new "Your links" `<section>` under the two forms: rows of short URL (anchor to the short link) + original URL + created time + delete button. `loadLinks()` via `fetch('/api/links')` on mount, after each successful shorten/custom, and after each delete. Date via `new Date(created).toLocaleString()`. Reuse existing error refs for delete failures. New server strings must mirror the server (same lockstep rule as the header comment).
-- `link-shortener/test/routes.test.js` — add tests for the matrix rows (hermetic pattern as today; the `shorten()` helper already exists). Existing 11 route tests must not change.
+- `link-shortener/test/routes.test.js` — add tests for the matrix rows (hermetic pattern as today; the `shorten()` helper already exists). Existing 12 route tests must not change.
 - `link-shortener/electron/main.js` — do NOT touch.
 - `AGENTS.md` (root) — stack + plain-language-comment rules govern the code.
 
@@ -83,6 +83,11 @@ context: [AGENTS.md]
 
 ## Review Triage Log
 
+- Verdicts: high 0 · medium 0 · low 3 · false 0 · maybe-false 0 + 1 plan-doc finding (quick lens, pass 1)
+- low | patch | `server.js handleListLinks` comment — "ties keep the order the links were created in" is not what actually happens: `Object.keys` enumerates integer-like keys (all-digit codes like `23456` are legal) in ascending numeric order, not insertion order. Verified against ECMA-262 key ordering + `ALPHABET`. Spec-neutral (tie order deliberately unpinned) but the comment asserts a false guarantee. Action: correct the comment.
+- low | patch | `server.js handleShorten` custom taken-check — `store[name].deleted` throws on a `null` entry value (possible via hand-edited `data/links.json`; `loadStore` accepts any object), turning the baseline's 409 into a 500. Verified: the other three call sites all value-guard (`entry &&` / filter / `!entry`); this one doesn't — an eroded invariant. Action: add the same truthiness guard.
+- low | rejected | `server.js handleDeleteLink` — tombstone applied in memory before `saveStore`; a save failure leaves memory/disk diverged until restart. Real, but only reachable under disk failure (not everyday use), it replicates the identical write-then-save pattern of `handleShorten` already shipped accepted twice (same class rejected in S-2's triage), and the fix adds a rollback branch (more than a direct correction) — rejected per the low-finding rule.
+- rejected | plan-doc finding (stale counts: "Existing 11 route tests" — baseline actually has 12; "~36" vs actual 37). Rule: plan-file findings with no code defect are rejected; no code deviation exists. Doc numbers corrected as housekeeping (non-frozen).
 ## Design Notes
 
 - Two endpoints under the existing `/api/` namespace, matched literally before the short-name logic — the same reason `api` is reserved for short names: `/api/…` belongs to the server.

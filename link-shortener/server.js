@@ -606,8 +606,12 @@ function createServer({ store, file = DATA_FILE }) {
           // 'constructor' would otherwise look taken. hasOwn counts only
           // links we actually saved. A deleted link's tombstone stub does
           // NOT count either: a deleted name is FREE again, and the fresh
-          // entry written below simply replaces the stub.
-          if (Object.hasOwn(store, name) && store[name].deleted !== true) {
+          // entry written below simply replaces the stub. The value guard
+          // (store[name] && …) is the same one the other store lookups use:
+          // a hand-edited data file can hold a null entry, and that counts
+          // as "no link here" — free name — instead of crashing the request
+          // into a 500.
+          if (Object.hasOwn(store, name) && store[name] && store[name].deleted !== true) {
             return sendJson(res, 409, { error: TAKEN_MESSAGE });
           }
           // Free: store it in the SAME shape as generated links (kind gains
@@ -644,8 +648,11 @@ function createServer({ store, file = DATA_FILE }) {
    * to keep in sync. We skip the deleted tombstone stubs and answer newest
    * first: comparing the ISO `created` strings works because their format
    * (year-month-day-hour…) sorts by time as naturally as it sorts by
-   * alphabet. Ties (a 3-option batch shares one timestamp) keep the order
-   * the links were created in — Array.prototype.sort is stable.
+   * alphabet. Ties (a 3-option batch shares one timestamp) simply keep
+   * their Object.keys order — and that enumeration is NOT the creation
+   * order: all-digit codes like '23456' are legal names, and integer-like
+   * keys come out first, in numeric order. Nothing is pinned about the
+   * order WITHIN a tie — the spec only asks for newest-first by timestamp.
    */
   function handleListLinks(res) {
     const links = Object.keys(store) // Object.keys = only names WE saved
