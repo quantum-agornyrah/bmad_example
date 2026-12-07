@@ -3,7 +3,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 
-const { validateUrl, generateOptions, deriveWords } = require('../server.js');
+const { validateUrl, validateCustomName, generateOptions, deriveWords } = require('../server.js');
 
 const EXAMPLE = 'https://docs.example.com/guides/getting-started';
 
@@ -44,6 +44,35 @@ test('validateUrl rejects non-string input', () => {
   assert.equal(validateUrl(null), null);
   assert.equal(validateUrl(42), null);
   assert.equal(validateUrl({ url: 'https://example.com' }), null);
+});
+
+// ---------------------------------------------------------------------------
+// Custom name validation (ticket 2: "make it yours")
+// ---------------------------------------------------------------------------
+
+test('validateCustomName accepts and normalizes valid names', () => {
+  assert.equal(validateCustomName('myproject'), 'myproject');
+  assert.equal(validateCustomName('my-project-2'), 'my-project-2');
+  // trimmed + lowercased up front, so 'MyProject' and 'myproject' are the same name
+  assert.equal(validateCustomName('MyProject '), 'myproject');
+});
+
+test('validateCustomName rejects malformed and reserved names', () => {
+  for (const bad of [
+    '',
+    'a', // too short (2-30 chars)
+    'x'.repeat(31), // one past the 30-char maximum
+    'my project', // spaces
+    'my_project!', // underscore and bang are not allowed
+    '-lead', // must START with a letter or digit
+    'a-', // must also END with one — a dangling dash is not a name
+    'my-project-', // …same rule at 12 characters
+    'api', // reserved — /api/… belongs to the server
+    null,
+    42,
+  ]) {
+    assert.equal(validateCustomName(bad), null, `expected null for ${JSON.stringify(bad)}`);
+  }
 });
 
 test('generateOptions returns null for invalid input', () => {

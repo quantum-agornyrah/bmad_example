@@ -9,6 +9,8 @@ const path = require('node:path');
 const { createServer } = require('../server.js');
 
 const INVALID_MESSAGE = "that doesn't look like a valid URL";
+const TAKEN_MESSAGE = 'that short name is already taken — please try another';
+const CUSTOM_NAME_MESSAGE = 'use 2-30 lowercase letters, numbers, or dashes for that name';
 // Test-only temp file; the real store at link-shortener/data/ is never touched.
 const TEMP_FILE = path.join(os.tmpdir(), `link-shortener-route-test-${process.pid}.json`);
 
@@ -35,11 +37,14 @@ function teardown(t, server) {
   });
 }
 
-async function shorten(base, url) {
+/** POST /api/shorten; pass `custom` to ask for one exact short name (ticket 2). */
+async function shorten(base, url, custom) {
+  const payload = { url };
+  if (custom !== undefined) payload.custom = custom;
   const res = await fetch(`${base}/api/shorten`, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ url }),
+    body: JSON.stringify(payload),
   });
   const body = await res.json();
   return { status: res.status, body };
@@ -167,4 +172,106 @@ test('shortening the same long URL again creates a fresh batch of 3 new options'
   }
   // both batches persisted: 6 distinct links total
   assert.equal(Object.keys(store).length, 6);
+});
+
+// ---------------------------------------------------------------------------
+// Ticket 2 ("make it yours"): the optional `custom` field — I/O matrix rows
+// ---------------------------------------------------------------------------
+
+test('POST with a free custom name creates exactly that link, persisted', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const longUrl = 'https://example.com/some/path';
+  const { status, body } = await shorten(base, longUrl, 'myproject');
+
+  assert.equal(status, 200);
+  assert.equal(body.longUrl, longUrl);
+  assert.deepEqual(body.custom, { short: 'myproject', kind: 'custom' });
+
+  // persisted in the store with the documented shape (kind gains 'custom')…
+  assert.equal(Object.keys(store).length, 1);
+  const entry = store.myproject;
+  assert.ok(entry, 'myproject missing from the store');
+  assert.equal(entry.longUrl, longUrl);
+  assert.equal(entry.kind, 'custom');
+  assert.ok(!Number.isNaN(Date.parse(entry.created)), 'created is ISO-8601');
+  // …and on disk before the 200 went out
+  const onDisk = JSON.parse(fs.readFileSync(TEMP_FILE, 'utf8'));
+  assert.deepEqual(onDisk.myproject.longUrl, longUrl);
+  assert.equal(onDisk.myproject.kind, 'custom');
+});
+
+test('GET a custom short returns 302 with Location exactly the original URL', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const longUrl = 'https://example.com/some/path?keep=me#frag';
+  const { status } = await shorten(base, longUrl, 'myproject');
+  assert.equal(status, 200);
+
+  const res = await fetch(`${base}/myproject`, { redirect: 'manual' });
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('location'), longUrl);
+  await res.body.cancel();
+});
+
+test('a taken custom name is rejected 409 — store and disk byte-identical', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const firstUrl = 'https://example.com/first';
+  const { status } = await shorten(base, firstUrl, 'myproject');
+  assert.equal(status, 200);
+  const storeSnapshot = JSON.parse(JSON.stringify(store));
+  const diskBefore = fs.readFileSync(TEMP_FILE);
+
+  // same name, different URL: must be refused, never overwrite
+  const { status: retryStatus, body: retryBody } =
+    await shorten(base, 'https://example.com/second', 'myproject');
+  assert.equal(retryStatus, 409);
+  assert.equal(retryBody.error, TAKEN_MESSAGE);
+
+  // nothing touched: the in-memory store AND the disk file are unchanged
+  assert.deepEqual(store, storeSnapshot);
+  assert.deepEqual(fs.readFileSync(TEMP_FILE), diskBefore, 'disk file must be byte-identical');
+
+  // the existing /myproject still redirects to ITS own original
+  const res = await fetch(`${base}/myproject`, { redirect: 'manual' });
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('location'), firstUrl);
+  await res.body.cancel();
+});
+
+test('a malformed custom name is rejected 400 and nothing is created', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  for (const bad of ['my project!', 'a', '-lead', 'a-', 'api']) {
+    const { status, body } = await shorten(base, 'https://example.com/x', bad);
+    assert.equal(status, 400, `expected 400 for ${JSON.stringify(bad)}`);
+    assert.equal(body.error, CUSTOM_NAME_MESSAGE);
+  }
+  assert.deepEqual(store, {});
+  assert.ok(!fs.existsSync(TEMP_FILE), 'nothing must be written to disk');
+});
+
+test('custom names are case-folded: "MyProject" on a taken name gets 409', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const { status } = await shorten(base, 'https://example.com/first', 'myproject');
+  assert.equal(status, 200);
+  const storeSnapshot = JSON.parse(JSON.stringify(store));
+
+  const { status: retryStatus, body: retryBody } =
+    await shorten(base, 'https://example.com/second', 'MyProject');
+  assert.equal(retryStatus, 409);
+  assert.equal(retryBody.error, TAKEN_MESSAGE);
+  assert.deepEqual(store, storeSnapshot, 'case-folded clash must not touch the store');
 });

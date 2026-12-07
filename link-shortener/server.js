@@ -13,7 +13,8 @@
 //      port and sends a request line like `GET /a-very-long HTTP/1.1`; we
 //      answer with a status + headers + body. This server answers three
 //      kinds of requests:
-//        POST /api/shorten  → create 3 short links      (used by the Vue form)
+//        POST /api/shorten  → create 3 short links — or 1 under your own
+//                             name, if you send a `custom` field  (Vue form)
 //        GET  /<short>      → 302 redirect to the long URL (the whole point)
 //        GET  / or /assets/… → hand out the built Vue app from dist/
 //
@@ -65,6 +66,27 @@ function validateUrl(input) {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
   if (!url.hostname) return null; // "http://" alone has no host — reject
   return url;
+}
+
+/**
+ * Validate a user-typed CUSTOM short name (ticket 2: "make it yours").
+ * Returns the NORMALIZED name — trimmed and lowercased, so 'MyProject' and
+ * 'myproject ' are the same name — or null when the name is not allowed.
+ *
+ * Rules: 2-30 characters of lowercase letters, digits, or dashes; the name
+ * must START and END with a letter or digit ('-lead' looks like a command
+ * flag, and 'my-project-' ends on a dangling dash — neither is a name); and
+ * 'api' is reserved because /api/… is the server's own namespace.
+ * Example: 'MyProject ' → 'myproject'; 'my project!' → null.
+ */
+function validateCustomName(input) {
+  if (typeof input !== 'string') return null; // guards against null/42/objects
+  const name = input.trim().toLowerCase();
+  // ^[a-z0-9] start letter/digit; {0,28} allows dashes INSIDE only; the final
+  // [a-z0-9] ends on a letter/digit → 2-30 total, no leading/trailing dash
+  if (!/^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$/.test(name)) return null;
+  if (name === 'api') return null; // reserved — /api/… belongs to the server
+  return name;
 }
 
 /**
@@ -254,7 +276,8 @@ function shuffle(arr, rng) {
 
 // ---------------------------------------------------------------------------
 // 2) JSON FILE STORE — data/links.json   (this file IS our database)
-// Shape: { "<short>": { longUrl, created: ISO-8601, kind: 'code' | 'slug' } }
+// Shape: { "<short>": { longUrl, created: ISO-8601,
+//                       kind: 'code' | 'slug' | 'custom' } }
 // ---------------------------------------------------------------------------
 
 // __dirname = the folder this file lives in, so the data file always sits
@@ -297,9 +320,11 @@ function saveStore(store, file = DATA_FILE) {
 // http://localhost:3000, so what the window shows is exactly what a second
 // browser — or a phone on the home Wi-Fi — sees. No CORS anywhere.
 
-// Exact product wording. The Vue UI carries the same string — both are part
+// Exact product wording. The Vue UI carries the same strings — all are part
 // of the acceptance criteria, so change them together.
 const INVALID_MESSAGE = "that doesn't look like a valid URL";
+const TAKEN_MESSAGE = 'that short name is already taken — please try another';
+const CUSTOM_NAME_MESSAGE = 'use 2-30 lowercase letters, numbers, or dashes for that name';
 
 // Where `vite build` puts the compiled Vue app. Only exists after a build.
 const DIST_DIR = path.join(__dirname, 'dist');
@@ -472,6 +497,11 @@ function tryServeStatic(res, method, pathname) {
 function createServer({ store, file = DATA_FILE }) {
   /**
    * POST /api/shorten — the "shorten" endpoint the Vue form calls.
+   * Two modes, one route:
+   *   {"url": "https://…"}                    → 200 with 3 generated options
+   *   {"url": "https://…", "custom": "name"}  → 200 with that one name (409
+   *     if taken, 400 if malformed — the URL is checked first, so a bad URL
+   *     always answers with the URL message)
    *
    * Reading a request body in raw Node is event-driven, because the body
    * arrives in PIECES over the network:
@@ -491,12 +521,19 @@ function createServer({ store, file = DATA_FILE }) {
       if (res.writableEnded) return; // connection already answered/gone
       try {
         let input = '';
+        let requested = ''; // custom short name, only if the client asked for one
         try {
-          // We expect {"url": "https://…"}. Anything we can't read as JSON
-          // (or without a string url field) simply counts as empty input,
-          // which validateUrl rejects with the standard 400 below.
+          // We expect {"url": "https://…"} plus an optional
+          // {"custom": "myproject"}. Anything we can't read as JSON (or
+          // without a string url field) simply counts as empty input, which
+          // validateUrl rejects with the standard 400 below. A custom field
+          // that is missing, not a string, or blank just means "no custom
+          // name" — the original 3-option path runs.
           const parsed = JSON.parse(body || '');
           if (parsed && typeof parsed.url === 'string') input = parsed.url;
+          if (parsed && typeof parsed.custom === 'string' && parsed.custom.trim()) {
+            requested = parsed.custom;
+          }
         } catch {
           input = ''; // malformed JSON → treated as not a valid URL
         }
@@ -505,6 +542,26 @@ function createServer({ store, file = DATA_FILE }) {
           return sendJson(res, 400, { error: INVALID_MESSAGE }); // nothing saved
         }
         const longUrl = input.trim();
+
+        // --- custom-name mode: the client asked for ONE exact name ----------
+        if (requested) {
+          const name = validateCustomName(requested);
+          if (!name) {
+            return sendJson(res, 400, { error: CUSTOM_NAME_MESSAGE }); // nothing saved
+          }
+          // The "never overwrite" promise, in one line: we only READ the
+          // store here and answer 409 BEFORE any write — a rejected request
+          // never touches the store object or the disk file.
+          if (store[name]) {
+            return sendJson(res, 409, { error: TAKEN_MESSAGE });
+          }
+          // Free: store it in the SAME shape as generated links (kind gains
+          // the value 'custom'), so redirects and future tickets see it for free.
+          store[name] = { longUrl, created: new Date().toISOString(), kind: 'custom' };
+          saveStore(store, file); // on disk BEFORE we answer — a 200 means saved
+          return sendJson(res, 200, { longUrl, custom: { short: name, kind: 'custom' } });
+        }
+        // --- no custom name: the original 3-option path, untouched ----------
         // Generate 3 options, excluding every short name we already have.
         const options = generateOptions(longUrl, new Set(Object.keys(store)));
         const created = new Date().toISOString();
@@ -617,6 +674,7 @@ if (require.main === module) {
 // (tests + Electron), and the store pieces (Electron).
 module.exports = {
   validateUrl,
+  validateCustomName,
   generateOptions,
   deriveWords,
   slugFor,
