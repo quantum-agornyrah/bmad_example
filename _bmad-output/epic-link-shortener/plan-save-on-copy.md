@@ -8,9 +8,9 @@ baseline_revision: 'ef2690b137a473c96f4492ea788cf08fc536547d'
 route: full
 route_source: pinned
 risk: low
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: [AGENTS.md]
 ---
@@ -58,7 +58,7 @@ context: [AGENTS.md]
 ## Code Map
 
 - `link-shortener/server.js` — `handleShorten`: delete the store-write loop + `saveStore` for the no-custom path (options are generated, not stored); extract its body-read (data/end/error + 1 MB cap) into a small `readJsonBody(req)` promise both POST handlers use — KEEP the cap/destroy behavior and the "invalid JSON counts as empty input" behavior identical. New `handleSaveLink`: validate `longUrl` via `validateUrl` (400 INVALID_MESSAGE) → `validateCustomName(short)` (400 CUSTOM_NAME_MESSAGE) → `kind` ∈ `code|slug|custom` (400 CUSTOM_NAME_MESSAGE) → live entry with same longUrl → 200 no write; live with different longUrl → 409; else write entry `{longUrl, created, kind}`, `saveStore`, 200 `{saved:{short,kind}}`. Router: `POST /api/links` branch next to `/api/shorten` (allow list already covers POST). `handleGet`/list/delete untouched.
-- `link-shortener/src/App.vue` — keep `lastLongUrl` (the batch's long URL from the shorten response). `copyOption(option)` becomes: `await saveOption(option)` → POST `/api/links` `{short: option.short, longUrl: lastLongUrl, kind: option.kind}` (uniform for every option; custom entries hit the idempotent 200) → on 200 run the existing clipboard flow + `loadLinks()`; on 400/409 show the server message via the existing error refs (no clipboard write, no list change). Update the header comment (contract changed: shorten stores nothing).
+- `link-shortener/src/App.vue` — each option object carries its OWN `longUrl` (set when the option is built in `submit`/`submitCustom`, from the response's `longUrl`). `copyOption(option)` becomes: `await saveOption(option)` → POST `/api/links` `{short: option.short, longUrl: option.longUrl, kind: option.kind}` (uniform for every option; custom entries hit the idempotent 200) → on 200 run the existing clipboard flow + `loadLinks()`; on 400/409 show the server message via the existing error refs (no clipboard write, no list change). Update the header comment (contract changed: shorten stores nothing).
 - `link-shortener/test/routes.test.js` — update the 4 renegotiated tests above; add save-endpoint tests for every matrix row (hermetic pattern, `sleep` helper exists). The 15 other route tests and all 18 shorten tests must stay UNCHANGED and green.
 - `link-shortener/electron/main.js` — do NOT touch.
 - `AGENTS.md` (root) — stack + plain-language-comment rules.
@@ -67,7 +67,7 @@ context: [AGENTS.md]
 
 **Execution:**
 - [x] `link-shortener/server.js` -- no-custom path stores nothing; extract `readJsonBody(req)` used by both POST handlers; add `handleSaveLink` per the matrix; route `POST /api/links`; plain-language comments updated (the file header's "three/five kinds" list grows one line) -- whole backend
-- [x] `link-shortener/src/App.vue` -- `lastLongUrl` ref; `copyOption` saves first then copies then refreshes the list, errors via the existing refs; header contract comment updated -- whole frontend
+- [x] `link-shortener/src/App.vue` -- per-option `longUrl` on each option object; `copyOption` saves first then copies then refreshes the list, errors via the existing refs; header contract comment updated -- whole frontend
 - [x] `link-shortener/test/routes.test.js` -- update the 4 renegotiated tests; add save matrix tests (shorten-stores-nothing with byte-identical disk check, save → persisted/listed/302, idempotent re-save byte-identical, taken-different-URL 409, tombstone replaced, malformed 400s, custom-unchanged) -- proves the I/O matrix
 - [x] Verification cleanup per plan below; commit local only -- hygiene
 
@@ -86,8 +86,16 @@ context: [AGENTS.md]
   2. `App.vue` template hint "Every option is a real link — pick the one you like and copy it." → "Copy the one you like — copying is what saves it…": the old sentence asserted the superseded contract (Design Notes: unpicked options are never stored and 404 after refresh).
   3. The idempotent 200 (same name + same URL) answers `saved.kind` as the STORED entry's kind — the plan fixes only the no-write behavior; echoing the stored kind keeps the answer truthful when a custom entry is re-posted.
 - Verification per plan: `npm test` 44/44 pass (18 shorten + 26 routes); `npm run build` OK; live check on PORT=3104 with backup/restore — all 17 checks passed, `data/links.json` md5 identical before/after (2865edaf2d18d9e401ac5b43d750177b), `dist/` removed, server killed by pid.
+- Mid-build correction (commit `0a475fa`, flagged by the implementer and confirmed by the facilitator before review): the Code Map originally said "keep `lastLongUrl`, save with the global batch URL" — that design could save a WRONG pair (shorten A → custom-name request for B prepends B's option to the visible batch → Copy one of A's options posted B's URL with A's short). Fix: each option carries its own `longUrl`; `lastLongUrl` dropped. The Code Map above now reflects the shipped design.
 
 ## Review Triage Log
+
+- Verdicts: high 0 · medium 0 · low 3 · false 0 · maybe-false 0 + 1 plan-doc finding (quick lens, pass 1)
+- plan-doc | patch | `plan-save-on-copy.md` Code Map — mandated "keep `lastLongUrl` / save with the global URL" while the shipped code (fix `0a475fa`) uses per-option `longUrl`; the Code Map shipped inside the review diff contradicted the code and asserted a safety property its own design lacked. No code defect — the code is right. Action: Code Map + task line corrected above, Plan Change Log entry added.
+- low | patch | `server.js readJsonBody` doc comment — claims it resolves null for "a JSON value that isn't an object", but a JSON array IS `typeof 'object'` and resolves as the array (both handlers then read `undefined` fields — harmless, identical to old behavior, verified). Comment misdocuments the contract AGENTS.md makes load-bearing for the Node-newcomer owner. Action: correct the comment.
+- low | patch | `App.vue saveOption` — a successful save never hides a currently-shown error: stale red 409 text can sit on screen while a later successful Copy shows "Copied!" — contradicts the file's own established pattern (`submit`/`submitCustom`/`removeLink` all restore/hide error text) and `saveOption`'s own "Stale-text lesson" comment. Action: hide the error on the 200 path.
+- rejected | same block, secondary — the message-less-400 fallback always picks `CUSTOM_NAME_MESSAGE` though 400 can also be `INVALID_MESSAGE`. Unreachable in practice (the server always sends `body.error` with its 400s; the fallback exists only for a hypothetical broken response) and it replicates the identical accepted fallback pattern in `submitCustom` shipped since story 2. No defect in real flows.
+- low | patch | `App.vue` `options` ref comment — justifies per-option `longUrl` with "(both batches may be visible at once)", but `submit()` clears `options` first, so two plain batches can never coexist; the real danger the fix guards is a custom option prepended onto a still-visible plain batch. The field is correct; the comment misstates when the danger exists. Action: correct the comment.
 
 ## Design Notes
 
