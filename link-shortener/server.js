@@ -483,11 +483,13 @@ function fail500(res) {
  * arrives in PIECES over the network:
  *   'data' events → collect the pieces as they arrive
  *   'end'  event  → the whole body is here; now work with it
- * Resolves with the parsed object, or null for anything we can't use —
- * empty body, malformed JSON, a JSON value that isn't an object — so a
- * broken body simply "counts as empty input" and each handler answers its
- * own standard 400. If the client runs away mid-request, 'end' never
- * fires: the promise simply stays pending and nothing is ever answered.
+ * Resolves with the parsed JSON value, or null for an empty body, malformed
+ * JSON, or a JSON value that isn't an object (note: an ARRAY IS an object
+ * to typeof, so arrays pass through — each handler then reads its fields
+ * from the array, gets undefined, and the body simply "counts as empty
+ * input" — every broken body answers that handler's standard 400). If the
+ * client runs away mid-request, 'end' never fires: the promise simply stays
+ * pending and nothing is ever answered.
  */
 function readJsonBody(req) {
   return new Promise((resolve) => {

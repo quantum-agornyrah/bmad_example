@@ -43,8 +43,9 @@ const error = ref('');
 const errorVisible = ref(false);
 // the options on screen: {short, kind, full, longUrl}. Each option carries
 // the long URL it was generated for — a Copy click commits exactly THAT
-// pair, so an option from an older batch can never be saved against a newer
-// request's URL (both batches may be visible at once).
+// pair. That matters because "Use that name" PREPENDS its option to a plain
+// batch still on screen: an OLD batch option and a NEWER url are then
+// visible together, and the old option must still save ITS own url.
 const options = ref([]);
 // every live link in the store, newest first — the "Your links" section
 const links = ref([]);
@@ -249,7 +250,10 @@ async function saveOption(option) {
     return false;
   }
 
-  if (res.status === 200) return true;
+  if (res.status === 200) {
+    errorVisible.value = false; // a success hides any error still on screen
+    return true;
+  }
   if (res.status === 400 || res.status === 409) {
     // The server owns the exact wording; fall back to the local copy if a
     // response ever arrives without a usable message.
