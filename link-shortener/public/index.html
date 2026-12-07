@@ -57,6 +57,7 @@
   form.addEventListener('submit', function (event) {
     event.preventDefault();
     errorEl.hidden = true;
+    errorEl.textContent = "that doesn't look like a valid URL";
     fetch('/api/shorten', {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
