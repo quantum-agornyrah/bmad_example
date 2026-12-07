@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Link Shortener</title>
+<style>
+  :root { color-scheme: light; }
+  body { font-family: system-ui, sans-serif; margin: 0; background: #fafafa; color: #222; }
+  main { max-width: 40rem; margin: 3rem auto; padding: 0 1rem; }
+  h1 { font-size: 1.6rem; }
+  form { display: flex; gap: .5rem; }
+  input[type="text"] { flex: 1; padding: .6rem .75rem; font-size: 1rem; border: 1px solid #ccc; border-radius: .5rem; }
+  button { padding: .6rem 1rem; font-size: 1rem; border: 1px solid transparent; border-radius: .5rem; background: #2563eb; color: #fff; cursor: pointer; }
+  button:hover { background: #1d4ed8; }
+  button.copied { background: #16a34a; }
+  .error { color: #b91c1c; margin: .75rem 0 0; }
+  .hint { color: #666; font-size: .9rem; }
+  #results { margin-top: 1.5rem; }
+  #options { list-style: none; margin: 0; padding: 0; }
+  #options li { display: flex; align-items: center; gap: .75rem; padding: .6rem .75rem; border: 1px solid #e5e5e5; border-radius: .5rem; margin-bottom: .5rem; background: #fff; }
+  #options a { flex: 1; color: #2563eb; text-decoration: none; word-break: break-all; }
+  #options a:hover { text-decoration: underline; }
+  .kind { font-size: .75rem; color: #888; text-transform: uppercase; letter-spacing: .05em; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Shorten &amp; share</h1>
+  <p class="hint">Paste a long URL and get 3 short links to share.</p>
+
+  <form id="shorten-form">
+    <input type="text" id="url-input" placeholder="https://example.com/a/very/long/path"
+           autocomplete="off" spellcheck="false" autofocus>
+    <button type="submit">Shorten</button>
+  </form>
+
+  <p id="error" class="error" hidden>that doesn't look like a valid URL</p>
+
+  <section id="results" hidden>
+    <h2>Your short links</h2>
+    <p class="hint">Every option is a real link — pick the one you like and copy it.</p>
+    <ul id="options"></ul>
+  </section>
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  var form = document.getElementById('shorten-form');
+  var input = document.getElementById('url-input');
+  var errorEl = document.getElementById('error');
+  var resultsEl = document.getElementById('results');
+  var listEl = document.getElementById('options');
+
+  form.addEventListener('submit', function (event) {
+    event.preventDefault();
+    errorEl.hidden = true;
+    fetch('/api/shorten', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ url: input.value })
+    })
+      .then(function (res) {
+        return res.json().catch(function () { return null; }).then(function (data) {
+          return { status: res.status, data: data };
+        });
+      })
+      .then(function (result) {
+        if (result.status === 400) {
+          errorEl.hidden = false;
+          resultsEl.hidden = true;
+          return;
+        }
+        if (result.status !== 200 || !result.data || !Array.isArray(result.data.options)) {
+          errorEl.textContent = 'Something went wrong. Please try again.';
+          errorEl.hidden = false;
+          resultsEl.hidden = true;
+          return;
+        }
+        renderOptions(result.data.options);
+      })
+      .catch(function () {
+        errorEl.textContent = 'Something went wrong. Please try again.';
+        errorEl.hidden = false;
+        resultsEl.hidden = true;
+      });
+  });
+
+  function renderOptions(options) {
+    listEl.textContent = '';
+    options.forEach(function (option) {
+      var short = option.short;
+      var fullUrl = location.origin + '/' + short;
+
+      var li = document.createElement('li');
+
+      var a = document.createElement('a');
+      a.href = '/' + short;
+      a.textContent = fullUrl;
+
+      var kind = document.createElement('span');
+      kind.className = 'kind';
+      kind.textContent = option.kind === 'slug' ? 'slug' : 'code';
+
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Copy';
+      btn.addEventListener('click', function () {
+        copyText(fullUrl).then(function (ok) {
+          btn.textContent = ok ? 'Copied!' : 'Copy failed';
+          btn.classList.toggle('copied', ok);
+          setTimeout(function () {
+            btn.textContent = 'Copy';
+            btn.classList.remove('copied');
+          }, 2000);
+        });
+      });
+
+      li.appendChild(a);
+      li.appendChild(kind);
+      li.appendChild(btn);
+      listEl.appendChild(li);
+    });
+    resultsEl.hidden = false;
+  }
+
+  // One-click copy: Clipboard API first, execCommand fallback.
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      return navigator.clipboard.writeText(text).then(
+        function () { return true; },
+        function () { return fallbackCopy(text); }
+      );
+    }
+    return Promise.resolve(fallbackCopy(text));
+  }
+
+  function fallbackCopy(text) {
+    var ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    var ok = false;
+    try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+    document.body.removeChild(ta);
+    return ok;
+  }
+})();
+</script>
+</body>
+</html>

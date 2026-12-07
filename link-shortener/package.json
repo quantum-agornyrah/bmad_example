@@ -1,0 +1,14 @@
+{
+  "name": "link-shortener",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Paste a long URL, get 3 shareable short links, and redirect back to the original page.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "express": "^4.21.2"
+  }
+}
