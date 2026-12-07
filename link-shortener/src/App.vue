@@ -41,10 +41,11 @@ const url = ref('');
 const customName = ref('');
 const error = ref('');
 const errorVisible = ref(false);
+// the options on screen: {short, kind, full, longUrl}. Each option carries
+// the long URL it was generated for — a Copy click commits exactly THAT
+// pair, so an option from an older batch can never be saved against a newer
+// request's URL (both batches may be visible at once).
 const options = ref([]);
-// the long URL of the most recent shorten answer — every option on screen
-// was generated for it, and it is what a Copy click proposes to save
-const lastLongUrl = ref('');
 // every live link in the store, newest first — the "Your links" section
 const links = ref([]);
 // short name → 'Copied!' / 'Copy failed', cleared after 2s
@@ -108,12 +109,12 @@ async function submit(event) {
     return;
   }
   errorVisible.value = false;
-  lastLongUrl.value = data.longUrl; // what a Copy click on these options saves
   options.value = data.options.map((option) => ({
     short: option.short,
     kind: option.kind,
     // this page is served from http://localhost:3000, so origin is the base
     full: location.origin + '/' + option.short,
+    longUrl: data.longUrl, // what a Copy click on THIS option commits
   }));
   // deliberately NO loadLinks() here: plain shortening stores nothing —
   // "Your links" only changes when a Copy click commits an option.
@@ -160,11 +161,11 @@ async function submitCustom(event) {
     return;
   }
   errorVisible.value = false;
-  lastLongUrl.value = data.longUrl; // so Copy on this option hits the idempotent 200
   const option = {
     short: data.custom.short,
     kind: data.custom.kind, // 'custom' — the badge span renders it for free
     full: location.origin + '/' + data.custom.short,
+    longUrl: data.longUrl, // Copy on this option hits the idempotent 200
   };
   // Newest first, and never twice: drop any older entry with the same name.
   options.value = [option, ...options.value.filter((o) => o.short !== option.short)];
@@ -237,7 +238,7 @@ async function saveOption(option) {
       headers: { 'content-type': 'application/json' },
       body: JSON.stringify({
         short: option.short,
-        longUrl: lastLongUrl.value,
+        longUrl: option.longUrl, // the URL THIS option was generated for
         kind: option.kind,
       }),
     });
