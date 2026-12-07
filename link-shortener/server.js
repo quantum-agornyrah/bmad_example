@@ -1,77 +1,135 @@
 'use strict';
 
-const http = require('http');
-const fs = require('fs');
-const path = require('path');
+// ===========================================================================
+// link-shortener engine — the whole backend in ONE file, no framework.
+//
+// It has three parts, top to bottom:
+//   1. PURE HELPERS  — the "link brain": validation, codes, slugs, the 3
+//      options. Pure = only input in, value out. No files, no network.
+//      That is exactly why they are easy to test (see test/shorten.test.js).
+//   2. THE STORE     — reading and writing data/links.json, the little JSON
+//      file that IS our database.
+//   3. THE HTTP SERVER — the public face. A browser opens a connection on a
+//      port and sends a request line like `GET /a-very-long HTTP/1.1`; we
+//      answer with a status + headers + body. This server answers three
+//      kinds of requests:
+//        POST /api/shorten  → create 3 short links      (used by the Vue form)
+//        GET  /<short>      → 302 redirect to the long URL (the whole point)
+//        GET  / or /assets/… → hand out the built Vue app from dist/
+//
+// The three Node building blocks used here:
+//   http — speaks the HTTP protocol (what browsers speak)
+//   fs   — the file system (reading/writing plain files)
+//   path — joins file paths correctly on every OS
+// ===========================================================================
+
+const http = require('http'); // Node's built-in HTTP server/client
+const fs = require('fs');     // file system access (read/write files)
+const path = require('path'); // join/inspect file paths cross-platform
 
 // ---------------------------------------------------------------------------
-// Pure helpers (exported for tests)
+// 1) PURE HELPERS (exported for tests)
 // ---------------------------------------------------------------------------
 
-// Unambiguous alphabet: no 0/o, no 1/l, no uppercase.
+// The alphabet short codes are drawn from. Deliberately unambiguous: no 0/O,
+// no 1/l/I, no uppercase — so a code read aloud or copied by hand can't be
+// misread. 31 chars, 5 positions ≈ 28 million possible codes.
 const ALPHABET = '23456789abcdefghijkmnpqrstuvwxyz';
 const CODE_LENGTH = 5;
-const SLUG_MAX = 30;
+const SLUG_MAX = 30; // readable slugs are clamped to this many characters
 
-// Hostname labels / path words we never want in a slug.
+// Hostname labels / path words we never want inside a slug — a slug like
+// "www-com-example" or ending in "html" would be noise, not a hint.
 const STOPLIST = new Set(['www', 'com', 'org', 'net', 'io', 'co', 'html', 'index']);
 
 /**
  * Validate user input as a shareable URL.
- * Returns the parsed URL, or null when the input is not a valid http(s) URL.
+ * Returns the parsed URL object, or null when the input is not a valid
+ * http(s) URL. "not a link", "", ftp://, javascript:, mailto: → all null.
  */
 function validateUrl(input) {
-  if (typeof input !== 'string') return null;
+  if (typeof input !== 'string') return null; // guards against null/42/objects
   const trimmed = input.trim();
   if (!trimmed) return null;
   let url;
   try {
+    // new URL() is Node's built-in URL parser. It THROWS (raises an error)
+    // on garbage input, so we wrap it in try/catch and translate a throw
+    // into a clean null return.
     url = new URL(trimmed);
   } catch {
     return null;
   }
+  // Only web links. This is what stops a paste of javascript:alert(1) from
+  // ever becoming a shareable link.
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return null;
-  if (!url.hostname) return null;
+  if (!url.hostname) return null; // "http://" alone has no host — reject
   return url;
 }
 
-/** n random chars from ALPHABET, drawn with the given rng (0..1). */
+/**
+ * Build a string of n random characters from ALPHABET.
+ * `rng` is a function returning 0..1 — we pass it IN instead of calling
+ * Math.random() directly so tests can hand in a FAKE rng (e.g. () => 0.5)
+ * and get perfectly predictable "random" output.
+ */
 function randChars(rng, n = CODE_LENGTH) {
   let out = '';
   for (let i = 0; i < n; i++) {
+    // rng() * 31 → float 0..30.99 → floor → index into ALPHABET
     out += ALPHABET[Math.floor(rng() * ALPHABET.length)];
   }
   return out;
 }
 
-/** Words a slug can be built from: path segments first, then hostname labels. */
+/**
+ * The words a readable slug can be built from, in priority order:
+ * words from the URL PATH first (they describe the page), and hostname
+ * labels only fill in when the path gave us fewer than 3 words.
+ *
+ * Example: https://docs.example.com/guides/getting-started
+ *   path words:  ['guides', 'getting', 'started']  ← already 3, hostname unused
+ * Example: https://docs.example.com/guides
+ *   path words:  ['guides']  → hostname fills: ['guides', 'docs', 'example']
+ *   (the TLD ".com" is dropped; stoplist words and pure numbers never qualify)
+ */
 function deriveWords(url) {
   const words = [];
   const take = (word) => {
     const w = word.toLowerCase();
-    if (!w || STOPLIST.has(w) || /^\d+$/.test(w)) return;
+    if (!w || STOPLIST.has(w) || /^\d+$/.test(w)) return; // skip junk/numbers
     words.push(w);
   };
+  // Split the path on "/" and then any non-letter/digit (so "a-b_c" → a, b, c)
   for (const segment of url.pathname.split('/')) {
     for (const word of segment.split(/[^a-zA-Z0-9]+/)) take(word);
   }
-  // Fill in hostname labels (dropping the TLD) only when the path had < 3 words.
+  // Fill in hostname labels (dropping the last label, the TLD) only when the
+  // path had < 3 words.
   if (words.length < 3) {
     for (const label of url.hostname.split('.').slice(0, -1)) take(label);
   }
   return words;
 }
 
-/** Kebab-case a list of words and clamp to SLUG_MAX chars. */
+/**
+ * Clamp a slug to SLUG_MAX chars without ending on a dangling "-".
+ * Edge case: if the cut leaves nothing (a slug that STARTS with many
+ * dashes), fall back to the slug's first word.
+ */
 function clampSlug(slug) {
-  let out = slug.slice(0, SLUG_MAX).replace(/-+$/, '');
+  let out = slug.slice(0, SLUG_MAX).replace(/-+$/, ''); // cut, drop trailing dashes
   if (!out) out = slug.split('-')[0].slice(0, SLUG_MAX);
   return out;
 }
 
 /**
- * The two slug windows: A = first 3 words, B = the next shifted window.
- * When B would be empty or identical to A, B = A + '-' + 3 random chars.
+ * Build one readable slug from the word list. Two "windows" give the two
+ * slug options a family resemblance without being identical:
+ *   index 0 → window A: the first 3 words   → 'guides-getting-started'
+ *   index 1 → window B: words shifted by 1  → 'getting-started'
+ * When B would be empty or equal to A (too few words), B becomes A plus 3
+ * random chars — e.g. 'alpha' → 'alpha-bbb' — so the two slugs stay distinct.
  */
 function slugFor(words, index, rng) {
   const aWin = words.slice(0, 3);
@@ -90,22 +148,33 @@ function slugFor(words, index, rng) {
   return clampSlug(base);
 }
 
-/** Odometer step over the alphabet space (deterministic collision escape). */
+/**
+ * Step a code to the NEXT one in alphabet order, like a car odometer:
+ * '222zz' → '22322'... actually: last char moves up one; when it's already
+ * the last alphabet char it wraps to the first and CARRIES to the left.
+ * This gives a deterministic escape route when a random code collides with
+ * one we already used — no need to re-roll blindly.
+ */
 function incrementCode(code) {
   const chars = code.split('');
-  for (let i = chars.length - 1; i >= 0; i--) {
+  for (let i = chars.length - 1; i >= 0; i--) { // rightmost → leftmost
     const idx = ALPHABET.indexOf(chars[i]);
     if (idx === ALPHABET.length - 1) {
-      chars[i] = ALPHABET[0]; // wrap, carry continues
+      chars[i] = ALPHABET[0]; // wrap this digit, carry continues left
     } else {
-      chars[i] = ALPHABET[idx + 1];
+      chars[i] = ALPHABET[idx + 1]; // normal step, done
       return chars.join('');
     }
   }
-  return chars.join('');
+  return chars.join(''); // wrapped all the way (99zzz → 22222): effectively fresh
 }
 
-/** A short code guaranteed not to be in `used`; regenerates on collision. */
+/**
+ * Produce a 5-char code guaranteed NOT to be in `used` (the set of short
+ * names already taken). Roll randomly; on collision, walk forward with the
+ * odometer. The `guard` counter is a belt-and-braces stop so a bug can
+ * never become an infinite loop.
+ */
 function generateCode(used, rng) {
   let code = randChars(rng);
   let guard = 0;
@@ -119,20 +188,27 @@ function generateCode(used, rng) {
 }
 
 /**
- * Generate the 3 options for a long URL.
+ * THE HEART OF THE APP — generate the 3 options for one long URL.
  *
  * @param {string} longUrl          the (valid) long URL
  * @param {Set<string>} existing    short names already in the store
  * @param {() => number} rng        random source, injectable for tests
  * @returns {{short: string, kind: 'code'|'slug'}[]} 3 options in display order
+ *
+ * Rules (fixed by the product spec, pinned by the 16 tests):
+ *  - exactly 3 options, all unique, none clashing with the store
+ *  - the mix is a coin flip: 2 slugs + 1 code, or 2 codes + 1 slug
+ *  - a slug slot whose name is taken gets a random suffix; if even that keeps
+ *    colliding the slot degrades to a code — all 3 always stay valid links
+ *  - display order is shuffled so codes/slugs don't sit in fixed positions
  */
 function generateOptions(longUrl, existing = new Set(), rng = Math.random) {
   const url = validateUrl(longUrl);
-  if (!url) return null;
+  if (!url) return null; // invalid input: no options at all
 
-  const used = new Set(existing);
+  const used = new Set(existing); // copy — we add each pick as we go
   const words = deriveWords(url);
-  // 50/50 mix: 2 slugs + 1 code, or 2 codes + 1 slug.
+  // The 50/50 coin flip: first rng() decides the pattern.
   const pattern = rng() < 0.5 ? ['slug', 'slug', 'code'] : ['code', 'slug', 'code'];
 
   const options = [];
@@ -140,7 +216,7 @@ function generateOptions(longUrl, existing = new Set(), rng = Math.random) {
     const kind = pattern[i];
     if (kind === 'slug' && words.length > 0) {
       let slug = slugFor(words, i, rng);
-      // Never reuse a short name that already exists; suffix on collision.
+      // Never reuse a name already taken — retry with a random suffix.
       let attempts = 0;
       while (used.has(slug) && attempts < 5) {
         slug = clampSlug(slug.slice(0, SLUG_MAX - 4) + '-' + randChars(rng, 3));
@@ -149,9 +225,10 @@ function generateOptions(longUrl, existing = new Set(), rng = Math.random) {
       if (!used.has(slug)) {
         used.add(slug);
         options.push({ short: slug, kind: 'slug' });
-        continue;
+        continue; // this slot is done; next slot
       }
-      // Suffixing failed: this slot degrades to a code. All 3 stay valid links.
+      // Suffixing kept colliding: fall through and let this slot degrade to a
+      // code. All 3 options stay valid links either way.
     }
     const code = generateCode(used, rng);
     used.add(code);
@@ -161,24 +238,35 @@ function generateOptions(longUrl, existing = new Set(), rng = Math.random) {
   return shuffle(options, rng);
 }
 
-/** Fisher–Yates with an injectable rng (display order is shuffled). */
+/**
+ * Fisher–Yates shuffle — the standard unbiased way to shuffle: walk from the
+ * end, swap each position with a random earlier one. `rng` injectable again
+ * so tests stay deterministic. Returns a copy; input untouched.
+ */
 function shuffle(arr, rng) {
   const a = arr.slice();
   for (let i = a.length - 1; i > 0; i--) {
     const j = Math.floor(rng() * (i + 1));
-    [a[i], a[j]] = [a[j], a[i]];
+    [a[i], a[j]] = [a[j], a[i]]; // JS swap in one line
   }
   return a;
 }
 
 // ---------------------------------------------------------------------------
-// JSON file store — data/links.json
-// { "<short>": { longUrl, created: ISO-8601, kind: 'code' | 'slug' } }
+// 2) JSON FILE STORE — data/links.json   (this file IS our database)
+// Shape: { "<short>": { longUrl, created: ISO-8601, kind: 'code' | 'slug' } }
 // ---------------------------------------------------------------------------
 
+// __dirname = the folder this file lives in, so the data file always sits
+// next to server.js no matter where the app was started from.
 const DATA_DIR = path.join(__dirname, 'data');
 const DATA_FILE = path.join(DATA_DIR, 'links.json');
 
+/**
+ * Read the whole store into a plain JS object at startup.
+ * First run (file doesn't exist yet) or a corrupt file → an empty store.
+ * An empty app is a fine first run; a crash is not.
+ */
 function loadStore() {
   try {
     const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
@@ -188,23 +276,36 @@ function loadStore() {
   }
 }
 
+/**
+ * Write the whole store back to disk after every change.
+ * The file is tiny (a personal link list), so rewriting it wholesale is
+ * simpler and safer than surgically editing JSON — and the sync writes just
+ * wait until the data is on disk, which is exactly what we want: when we
+ * answer 200, the links are really saved.
+ * The `file` parameter defaults to the real store; tests pass a temp file.
+ */
 function saveStore(store, file = DATA_FILE) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(store, null, 2) + '\n');
+  fs.mkdirSync(path.dirname(file), { recursive: true }); // ensure data/ exists
+  fs.writeFileSync(file, JSON.stringify(store, null, 2) + '\n'); // pretty-printed
 }
 
 // ---------------------------------------------------------------------------
-// App — a plain node:http server, no framework
+// 3) THE HTTP SERVER — plain node:http, no framework
 // ---------------------------------------------------------------------------
-// One origin, two consumers: this server serves the built Vue app (dist/)
-// and the link API. The Electron window loads http://localhost:3000, so what
-// the window shows is exactly what a second browser (or a phone on the same
-// network) sees.
+// One origin, two consumers: the SAME server on port 3000 both serves the
+// built Vue app (dist/) and answers the link API. The Electron window loads
+// http://localhost:3000, so what the window shows is exactly what a second
+// browser — or a phone on the home Wi-Fi — sees. No CORS anywhere.
 
+// Exact product wording. The Vue UI carries the same string — both are part
+// of the acceptance criteria, so change them together.
 const INVALID_MESSAGE = "that doesn't look like a valid URL";
 
+// Where `vite build` puts the compiled Vue app. Only exists after a build.
 const DIST_DIR = path.join(__dirname, 'dist');
 
+// Browsers only run/render files correctly when each one is labeled with the
+// right Content-Type header. File extension → label.
 const CONTENT_TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
@@ -224,6 +325,12 @@ const CONTENT_TYPES = {
   '.woff2': 'font/woff2',
 };
 
+/**
+ * The little HTML page shown for an unknown short link: "no such link".
+ * The short name comes straight from the URL, so we HTML-escape it first
+ * (the `safe` replace): a visitor hitting /<script>... must not be able to
+ * inject live HTML into the page. This is the classic XSS defense.
+ */
 function notFoundPage(short) {
   const safe = String(short).replace(/[&<>"']/g, (c) => ({
     '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -252,22 +359,35 @@ function notFoundPage(short) {
 </html>`;
 }
 
+/**
+ * Send a complete response: status code + Content-Type header + body.
+ * `res` is Node's response object — think of it as the reply being written
+ * back down the socket to the browser. writeHead sets status+headers,
+ * end() sends the body and closes the reply.
+ */
 function send(res, status, type, body) {
   res.writeHead(status, { 'content-type': type });
   res.end(body);
 }
 
+/** The same, but with a JSON object as the body. */
 function sendJson(res, status, obj) {
   send(res, status, 'application/json; charset=utf-8', JSON.stringify(obj));
 }
 
 /**
- * Last resort for unexpected errors in the request pipeline: 500 this
- * request (if the response is still answerable) and keep the process alive.
+ * Last resort for unexpected errors while handling a request.
+ * WHY this exists: with plain node:http, NOTHING catches an exception thrown
+ * inside request handling — an uncaught throw kills the entire Node process
+ * (and with it, in Electron, the whole app). Express used to do this
+ * conversion for us; without it, e.g. a saved URL containing characters that
+ * are illegal in HTTP headers would crash the app on its first click.
+ * Instead: answer THIS request with a 500, keep the process alive.
  */
 function fail500(res) {
   try {
     if (res.headersSent) {
+      // We already began sending — can't change the status now, just cut it off.
       res.end();
     } else {
       send(res, 500, 'text/plain; charset=utf-8', 'internal server error');
@@ -277,44 +397,61 @@ function fail500(res) {
   }
 }
 
-/** '/abcde' → 'abcde'; '/' and any multi-segment path → null. */
+/**
+ * Is this path a candidate short link? Short names are ONE segment:
+ *   '/abcde' → 'abcde'
+ *   '/' (app root) and '/assets/app.js' (multi-segment) → null
+ * This is what keeps hashed build assets and short names on one server
+ * without ever confusing the two.
+ */
 function shortNameFromPath(pathname) {
   if (pathname.length < 2 || pathname[0] !== '/') return null;
-  const name = pathname.slice(1);
+  const name = pathname.slice(1); // drop the leading '/'
   if (!name || name.includes('/')) return null;
   return name;
 }
 
+/** Does dist/ exist? (statSync throws when missing → translate to false.) */
 function distDirExists() {
   try {
     return fs.statSync(DIST_DIR).isDirectory();
   } catch {
-    return false;
+    return false; // not built yet — fine, other routes still work
   }
 }
 
-/** Serve a file from dist/ when one matches; true when handled. */
+/**
+ * Try to serve the request straight from the built UI in dist/.
+ * Returns true if a file matched (response sent), false to fall through to
+ * the link logic. Order matters: the real app's /assets/… files are checked
+ * BEFORE the store lookup.
+ */
 function tryServeStatic(res, method, pathname) {
   if (!distDirExists()) return false;
-  const rel = pathname === '/' ? 'index.html' : pathname.slice(1);
-  const full = path.normalize(path.join(DIST_DIR, rel));
-  // Never serve anything outside dist/ (.. tricks, encoded paths).
+  const rel = pathname === '/' ? 'index.html' : pathname.slice(1); // '/' → the app
+  const full = path.normalize(path.join(DIST_DIR, rel)); // collapse any '..'
+  // Security guard: never serve anything OUTSIDE dist/, no matter what the
+  // URL pretends ('/../server.js', encoded tricks). The + path.sep makes sure
+  // 'dist' itself and lookalikes like 'dist-secret' can't slip through.
   if (full === DIST_DIR || !full.startsWith(DIST_DIR + path.sep)) return false;
   let stat;
   try {
-    stat = fs.statSync(full);
+    stat = fs.statSync(full); // does the file exist? how big is it?
   } catch {
     return false;
   }
-  if (!stat.isFile()) return false;
+  if (!stat.isFile()) return false; // directories fall through to the link logic
   const type = CONTENT_TYPES[path.extname(full).toLowerCase()] || 'application/octet-stream';
   res.writeHead(200, { 'content-type': type, 'content-length': stat.size });
   if (method === 'HEAD') {
+    // HEAD = "just the headers, no body" (some tools probe with it)
     res.end();
   } else {
+    // Stream = pipe the file in chunks instead of loading all of it into
+    // memory. An 'error' event with NO listener would crash Node, so we
+    // attach one: a file vanishing mid-read just drops that connection.
     const stream = fs.createReadStream(full);
     stream.on('error', () => {
-      // a file that vanished or a read error must not crash the process
       try { res.destroy(); } catch { /* already gone */ }
     });
     stream.pipe(res);
@@ -323,45 +460,64 @@ function tryServeStatic(res, method, pathname) {
 }
 
 /**
- * Build the server.
+ * Build the server (used by BOTH electron/main.js and the standalone entry
+ * at the bottom — one implementation, two launch paths).
  *
  * @param {{store: Object, file?: string}} opts  store object (persisted to
- *   `file`, default data/links.json). Returns an http.Server (not listening).
+ *   `file`, default data/links.json). Returns an http.Server — NOT yet
+ *   listening; the caller chooses the port. Tests pass an in-memory store +
+ *   a temp file and listen on an ephemeral port, so the real data/ is never
+ *   touched.
  */
 function createServer({ store, file = DATA_FILE }) {
+  /**
+   * POST /api/shorten — the "shorten" endpoint the Vue form calls.
+   *
+   * Reading a request body in raw Node is event-driven, because the body
+   * arrives in PIECES over the network:
+   *   'data' events → collect the pieces as they arrive
+   *   'end'  event  → the whole body is here; now work with it
+   */
   function handleShorten(req, res) {
     let body = '';
     req.on('data', (chunk) => {
       body += chunk;
       if (body.length > 1_000_000) {
+        // 1 MB cap: a junk/malicious client can't make us buffer forever.
         req.destroy(); // runaway body — drop the connection
       }
     });
     req.on('end', () => {
-      if (res.writableEnded) return;
+      if (res.writableEnded) return; // connection already answered/gone
       try {
         let input = '';
         try {
+          // We expect {"url": "https://…"}. Anything we can't read as JSON
+          // (or without a string url field) simply counts as empty input,
+          // which validateUrl rejects with the standard 400 below.
           const parsed = JSON.parse(body || '');
           if (parsed && typeof parsed.url === 'string') input = parsed.url;
         } catch {
-          input = ''; // malformed JSON → not a valid URL
+          input = ''; // malformed JSON → treated as not a valid URL
         }
         const url = validateUrl(input);
         if (!url) {
-          return sendJson(res, 400, { error: INVALID_MESSAGE });
+          return sendJson(res, 400, { error: INVALID_MESSAGE }); // nothing saved
         }
         const longUrl = input.trim();
+        // Generate 3 options, excluding every short name we already have.
         const options = generateOptions(longUrl, new Set(Object.keys(store)));
         const created = new Date().toISOString();
+        // ALL THREE options are stored as real links — "picking" one only
+        // decides which one you copy.
         for (const option of options) {
           store[option.short] = { longUrl, created, kind: option.kind };
         }
-        saveStore(store, file);
+        saveStore(store, file); // on disk BEFORE we answer — a 200 means saved
         sendJson(res, 200, { longUrl, options });
       } catch {
         // e.g. saveStore failing (disk full, read-only data dir): 500 this
-        // request instead of crashing the process
+        // request instead of crashing the process (see fail500)
         fail500(res);
       }
     });
@@ -370,6 +526,13 @@ function createServer({ store, file = DATA_FILE }) {
     });
   }
 
+  /**
+   * GET/HEAD router — tried IN THIS ORDER, which is what lets one server
+   * host both the app and the links:
+   *   1. a real file in dist/          → serve it (the Vue app + its assets)
+   *   2. a single-segment path in the store → redirect, or the 404 page
+   *   3. everything else               → 404
+   */
   function handleGet(res, method, pathname) {
     // 1) built Vue app from dist/ (index.html + hashed assets)
     if (tryServeStatic(res, method, pathname)) return;
@@ -378,22 +541,30 @@ function createServer({ store, file = DATA_FILE }) {
     if (short !== null) {
       const entry = store[short];
       if (entry) {
+        // THE REDIRECT — 302 means "go to this other address instead";
+        // browsers follow it automatically, so the visitor lands on the
+        // original page and types nothing. This one line IS the product.
         res.writeHead(302, { location: entry.longUrl });
         res.end();
         return;
       }
       return send(res, 404, 'text/html; charset=utf-8', notFoundPage(short));
     }
-    // 3) 404
+    // 3) 404 — if the UI was never built, say what to do about it
     if (!distDirExists()) {
       return send(res, 404, 'text/plain; charset=utf-8', 'run npm start first');
     }
     return send(res, 404, 'text/html; charset=utf-8', notFoundPage(pathname));
   }
 
+  // The single entry point for EVERY request: fires once per request, gets
+  // `req` (what the browser asked) and `res` (our chance to answer).
   const server = http.createServer((req, res) => {
     let pathname;
     try {
+      // req.url is only the path part ('/abc?x=1'). new URL() resolves it
+      // against a throwaway base so we can just take .pathname; then undo
+      // percent-encoding (%20 → space). Malformed escapes → clean 400.
       pathname = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
     } catch {
       return send(res, 400, 'text/plain; charset=utf-8', 'bad request');
@@ -401,11 +572,13 @@ function createServer({ store, file = DATA_FILE }) {
     try {
       if (req.method === 'POST' && pathname === '/api/shorten') return handleShorten(req, res);
       if (req.method === 'GET' || req.method === 'HEAD') return handleGet(res, req.method, pathname);
+      // Any other verb (PUT, DELETE…) — say which ones we do speak.
       res.writeHead(405, { allow: 'GET, HEAD, POST' });
       res.end();
     } catch {
-      // e.g. a 302 Location with non-latin1 chars throws in writeHead:
-      // 500 this request instead of crashing the process
+      // Nothing in here may ever kill the app. A real case this catches:
+      // a 302 whose Location contains a non-Latin-1 character throws inside
+      // writeHead — that gets a 500, the process lives, other links work.
       fail500(res);
     }
   });
@@ -413,21 +586,35 @@ function createServer({ store, file = DATA_FILE }) {
   return server;
 }
 
+// ---------------------------------------------------------------------------
+// Standalone entry — `node server.js` runs the engine WITHOUT Electron
+// (the Electron app imports this file instead of running the block below).
+// ---------------------------------------------------------------------------
+
+// require.main === module is Node's way of asking "was this file RUN
+// directly?" — true for `node server.js`, false when it's require()'d by
+// tests or by electron/main.js. So the same file is both a library and an
+// app, without the server auto-starting on import.
 if (require.main === module) {
   const port = process.env.PORT ? Number(process.env.PORT) : 3000;
   const server = createServer({ store: loadStore(), file: DATA_FILE });
   server.on('error', (err) => {
     if (err.code === 'EADDRINUSE') {
+      // Most common start failure: the app is already running somewhere.
       console.error(`port ${port} is already in use — is the app already running?`);
       process.exit(1);
     }
-    throw err;
+    throw err; // anything else is unexpected — surface it
   });
+  // '0.0.0.0' = listen on ALL network interfaces: localhost for you, plus
+  // the home-network IP so other devices can reach your links.
   server.listen(port, '0.0.0.0', () => {
     console.log(`link-shortener listening on http://localhost:${port}`);
   });
 }
 
+// What other files get to use: the pure helpers (tests), the HTTP server
+// (tests + Electron), and the store pieces (Electron).
 module.exports = {
   validateUrl,
   generateOptions,
