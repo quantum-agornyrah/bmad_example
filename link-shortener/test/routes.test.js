@@ -1,0 +1,170 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const { createServer } = require('../server.js');
+
+const INVALID_MESSAGE = "that doesn't look like a valid URL";
+// Test-only temp file; the real store at link-shortener/data/ is never touched.
+const TEMP_FILE = path.join(os.tmpdir(), `link-shortener-route-test-${process.pid}.json`);
+
+/** Boot the server against a fresh in-memory store on an ephemeral 127.0.0.1 port. */
+async function startApp(store) {
+  const server = createServer({ store, file: TEMP_FILE });
+  server.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  return { server, base: `http://127.0.0.1:${server.address().port}` };
+}
+
+function stopApp(server) {
+  return new Promise((resolve) => {
+    server.close(resolve);
+    server.closeAllConnections(); // don't wait out keep-alive sockets from fetch
+  });
+}
+
+/** Register the shared teardown: close the server, remove the temp file. */
+function teardown(t, server) {
+  t.after(async () => {
+    await stopApp(server);
+    fs.rmSync(TEMP_FILE, { force: true });
+  });
+}
+
+async function shorten(base, url) {
+  const res = await fetch(`${base}/api/shorten`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url }),
+  });
+  const body = await res.json();
+  return { status: res.status, body };
+}
+
+// ---------------------------------------------------------------------------
+// I/O matrix row 1: shorten a valid URL
+// ---------------------------------------------------------------------------
+
+test('POST a valid URL returns 200 with exactly 3 options, all 3 persisted', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const longUrl = 'https://example.com/a/very/long/path';
+  const { status, body } = await shorten(base, longUrl);
+
+  assert.equal(status, 200);
+  assert.ok(Array.isArray(body.options));
+  assert.equal(body.options.length, 3);
+  assert.equal(new Set(body.options.map((o) => o.short)).size, 3);
+
+  // every option is a real persisted link with the documented store shape
+  assert.equal(Object.keys(store).length, 3);
+  for (const option of body.options) {
+    const entry = store[option.short];
+    assert.ok(entry, `${option.short} missing from the store`);
+    assert.equal(entry.longUrl, longUrl);
+    assert.ok(!Number.isNaN(Date.parse(entry.created)), 'created is ISO-8601');
+    assert.ok(['code', 'slug'].includes(entry.kind));
+  }
+});
+
+// ---------------------------------------------------------------------------
+// I/O matrix row 2: invalid URL
+// ---------------------------------------------------------------------------
+
+test('POST "not a link" returns 400 with the exact message and leaves the store unchanged', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const { status, body } = await shorten(base, 'not a link');
+
+  assert.equal(status, 400);
+  assert.equal(body.error, INVALID_MESSAGE);
+  assert.deepEqual(store, {});
+  assert.ok(!fs.existsSync(TEMP_FILE), 'nothing must be written to disk');
+});
+
+// ---------------------------------------------------------------------------
+// I/O matrix row 3: empty input
+// ---------------------------------------------------------------------------
+
+test('POST empty input returns 400 with the same message and leaves the store unchanged', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const { status, body } = await shorten(base, '');
+
+  assert.equal(status, 400);
+  assert.equal(body.error, INVALID_MESSAGE);
+  assert.deepEqual(store, {});
+  assert.ok(!fs.existsSync(TEMP_FILE), 'nothing must be written to disk');
+});
+
+// ---------------------------------------------------------------------------
+// I/O matrix row 4: redirect an existing short
+// ---------------------------------------------------------------------------
+
+test('GET an existing short returns 302 with Location exactly the original URL', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const longUrl = 'https://example.com/a/b?keep=me#frag';
+  const { status, body } = await shorten(base, longUrl);
+  assert.equal(status, 200);
+
+  for (const option of body.options) {
+    const res = await fetch(`${base}/${encodeURIComponent(option.short)}`, { redirect: 'manual' });
+    assert.equal(res.status, 302, `expected 302 for ${option.short}`);
+    assert.equal(res.headers.get('location'), longUrl);
+    await res.body.cancel();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// I/O matrix row 5: unknown short
+// ---------------------------------------------------------------------------
+
+test('GET an unknown short returns 404 with a "no such link" page', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const res = await fetch(`${base}/zzzzz`, { redirect: 'manual' });
+
+  assert.equal(res.status, 404);
+  const html = await res.text();
+  assert.match(html, /no such link/);
+});
+
+// ---------------------------------------------------------------------------
+// I/O matrix row 6: duplicate long URL
+// ---------------------------------------------------------------------------
+
+test('shortening the same long URL again creates a fresh batch of 3 new options', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const longUrl = 'https://docs.example.com/guides/getting-started';
+  const first = await shorten(base, longUrl);
+  const second = await shorten(base, longUrl);
+
+  assert.equal(first.status, 200);
+  assert.equal(second.status, 200);
+  assert.equal(second.body.options.length, 3);
+
+  const firstShorts = new Set(first.body.options.map((o) => o.short));
+  for (const option of second.body.options) {
+    assert.ok(!firstShorts.has(option.short), `${option.short} reuses a short from the first batch`);
+  }
+  // both batches persisted: 6 distinct links total
+  assert.equal(Object.keys(store).length, 6);
+});

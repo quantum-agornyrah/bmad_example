@@ -1,0 +1,20 @@
+{
+  "name": "link-shortener",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Paste a long URL, get 3 shareable short links, and redirect back to the original page.",
+  "main": "electron/main.js",
+  "scripts": {
+    "start": "vite build && electron .",
+    "build": "vite build",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "vue": "^3.5.47"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.1",
+    "electron": "^45.6.1",
+    "vite": "^8.4.1"
+  }
+}
