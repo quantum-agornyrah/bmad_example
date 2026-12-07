@@ -11,10 +11,14 @@
 //      file that IS our database.
 //   3. THE HTTP SERVER — the public face. A browser opens a connection on a
 //      port and sends a request line like `GET /a-very-long HTTP/1.1`; we
-//      answer with a status + headers + body. This server answers three
+//      answer with a status + headers + body. This server answers five
 //      kinds of requests:
-//        POST /api/shorten  → create 3 short links — or 1 under your own
-//                             name, if you send a `custom` field  (Vue form)
+//        POST   /api/shorten       → create 3 short links — or 1 under your
+//                             own name, if you send a `custom` field (Vue form)
+//        GET    /api/links         → list every live link (the "Your links"
+//                             section of the Vue app reads this)
+//        DELETE /api/links/<short> → retire one link; its visitors then get
+//                             a "this link is no longer active" page
 //        GET  /<short>      → 302 redirect to the long URL (the whole point)
 //        GET  / or /assets/… → hand out the built Vue app from dist/
 //
@@ -278,6 +282,11 @@ function shuffle(arr, rng) {
 // 2) JSON FILE STORE — data/links.json   (this file IS our database)
 // Shape: { "<short>": { longUrl, created: ISO-8601,
 //                       kind: 'code' | 'slug' | 'custom' } }
+// A DELETED link keeps a "tombstone" stub in place of its entry (ticket 3):
+// the same object plus `deleted: true`. The stub never redirects and never
+// appears in the list — it exists so visitors of the old short name get an
+// honest "no longer active" page, and so the redirect logic can tell
+// "deleted" apart from "never existed".
 // ---------------------------------------------------------------------------
 
 // __dirname = the folder this file lives in, so the data file always sits
@@ -325,6 +334,11 @@ function saveStore(store, file = DATA_FILE) {
 const INVALID_MESSAGE = "that doesn't look like a valid URL";
 const TAKEN_MESSAGE = 'that short name is already taken — please try another';
 const CUSTOM_NAME_MESSAGE = 'use 2-30 lowercase letters, numbers, or dashes for that name';
+// Ticket 3 ("manage your links") wording: the JSON error when a name is not
+// a live link (unknown OR already deleted), and the exact PRD sentence the
+// visitor of a deleted link sees. Both are acceptance-criteria text.
+const NO_SUCH_LINK_MESSAGE = 'no such link';
+const GONE_MESSAGE = 'this link is no longer active';
 
 // Where `vite build` puts the compiled Vue app. Only exists after a build.
 const DIST_DIR = path.join(__dirname, 'dist');
@@ -378,6 +392,41 @@ function notFoundPage(short) {
 <main>
   <h1>no such link</h1>
   <p><code>/${safe}</code> doesn't exist.</p>
+  <p><a href="/">Shorten a URL</a></p>
+</main>
+</body>
+</html>`;
+}
+
+/**
+ * The HTML page shown for a DELETED short link (ticket 3). Deliberately a
+ * separate page from notFoundPage: "this link is no longer active" tells the
+ * visitor the link really existed and was retired here, while "no such link"
+ * means this app never had that name. The short name is HTML-escaped exactly
+ * as above (same XSS defense).
+ */
+function gonePage(short) {
+  const safe = String(short).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[c]);
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${GONE_MESSAGE}</title>
+<style>
+  body { font-family: system-ui, sans-serif; display: grid; place-items: center; min-height: 100vh; margin: 0; background: #fafafa; color: #222; }
+  main { text-align: center; }
+  h1 { font-size: 1.4rem; }
+  p { color: #666; }
+  a { color: #2563eb; }
+</style>
+</head>
+<body>
+<main>
+  <h1>${GONE_MESSAGE}</h1>
+  <p><code>/${safe}</code> was deleted.</p>
   <p><a href="/">Shorten a URL</a></p>
 </main>
 </body>
@@ -555,8 +604,10 @@ function createServer({ store, file = DATA_FILE }) {
           // Object.hasOwn, not store[name]: the store is a plain object, so
           // a plain lookup also sees INHERITED properties — a free name like
           // 'constructor' would otherwise look taken. hasOwn counts only
-          // links we actually saved.
-          if (Object.hasOwn(store, name)) {
+          // links we actually saved. A deleted link's tombstone stub does
+          // NOT count either: a deleted name is FREE again, and the fresh
+          // entry written below simply replaces the stub.
+          if (Object.hasOwn(store, name) && store[name].deleted !== true) {
             return sendJson(res, 409, { error: TAKEN_MESSAGE });
           }
           // Free: store it in the SAME shape as generated links (kind gains
@@ -588,10 +639,56 @@ function createServer({ store, file = DATA_FILE }) {
   }
 
   /**
+   * GET /api/links — the "Your links" list (ticket 3).
+   * Derived straight from the store — one source of truth, no second record
+   * to keep in sync. We skip the deleted tombstone stubs and answer newest
+   * first: comparing the ISO `created` strings works because their format
+   * (year-month-day-hour…) sorts by time as naturally as it sorts by
+   * alphabet. Ties (a 3-option batch shares one timestamp) keep the order
+   * the links were created in — Array.prototype.sort is stable.
+   */
+  function handleListLinks(res) {
+    const links = Object.keys(store) // Object.keys = only names WE saved
+      .filter((short) => store[short] && store[short].deleted !== true)
+      .map((short) => ({
+        short,
+        longUrl: store[short].longUrl,
+        created: store[short].created,
+        kind: store[short].kind,
+      }))
+      .sort((a, b) => (a.created < b.created ? 1 : a.created > b.created ? -1 : 0));
+    sendJson(res, 200, { links });
+  }
+
+  /**
+   * DELETE /api/links/<short> — retire one link (ticket 3).
+   * We do NOT erase the entry: it becomes a tombstone stub (deleted: true),
+   * so a visitor opening the old short name later gets the honest 410
+   * "no longer active" page instead of the original page — and instead of a
+   * confusing "never existed" 404.
+   * Unknown or already-deleted names answer 404 and change NOTHING. The
+   * Object.hasOwn guard is the story 2 lesson again: DELETE /api/links/
+   * constructor must 404, not "delete" an inherited property.
+   */
+  function handleDeleteLink(res, pathname) {
+    const short = pathname.slice('/api/links/'.length);
+    // single-segment only ('/api/links/a/b' can never be a stored name)
+    const entry =
+      short && !short.includes('/') && Object.hasOwn(store, short) ? store[short] : null;
+    if (!entry || entry.deleted === true) {
+      return sendJson(res, 404, { error: NO_SUCH_LINK_MESSAGE }); // nothing touched
+    }
+    entry.deleted = true;
+    saveStore(store, file); // the tombstone is on disk BEFORE we answer
+    sendJson(res, 200, { deleted: short });
+  }
+
+  /**
    * GET/HEAD router — tried IN THIS ORDER, which is what lets one server
    * host both the app and the links:
    *   1. a real file in dist/          → serve it (the Vue app + its assets)
-   *   2. a single-segment path in the store → redirect, or the 404 page
+   *   2. a single-segment path in the store → redirect, or the 410 "gone"
+   *      page (deleted link), or the 404 page (never existed)
    *   3. everything else               → 404
    */
   function handleGet(res, method, pathname) {
@@ -605,6 +702,12 @@ function createServer({ store, file = DATA_FILE }) {
       // Object's constructor function and the 302 would crash into a 500
       // instead of showing the 404 page. hasOwn counts real links only.
       const entry = Object.hasOwn(store, short) ? store[short] : undefined;
+      if (entry && entry.deleted === true) {
+        // tombstone stub (ticket 3): this link was deleted. 410 Gone is the
+        // HTTP status for "this existed and is permanently gone" — the
+        // visitor NEVER reaches the deleted link's original page.
+        return send(res, 410, 'text/html; charset=utf-8', gonePage(short));
+      }
       if (entry) {
         // THE REDIRECT — 302 means "go to this other address instead";
         // browsers follow it automatically, so the visitor lands on the
@@ -636,9 +739,15 @@ function createServer({ store, file = DATA_FILE }) {
     }
     try {
       if (req.method === 'POST' && pathname === '/api/shorten') return handleShorten(req, res);
+      // The two "manage your links" routes (ticket 3) MUST be matched before
+      // handleGet: otherwise GET /api/links would fall into the redirect
+      // logic, which would read 'links' as a short name. Same reason 'api'
+      // itself is reserved: /api/… belongs to the server, never to a link.
+      if (req.method === 'GET' && pathname === '/api/links') return handleListLinks(res);
+      if (req.method === 'DELETE' && pathname.startsWith('/api/links/')) return handleDeleteLink(res, pathname);
       if (req.method === 'GET' || req.method === 'HEAD') return handleGet(res, req.method, pathname);
-      // Any other verb (PUT, DELETE…) — say which ones we do speak.
-      res.writeHead(405, { allow: 'GET, HEAD, POST' });
+      // Any other verb (PUT…) — say which ones we do speak.
+      res.writeHead(405, { allow: 'GET, HEAD, POST, DELETE' });
       res.end();
     } catch {
       // Nothing in here may ever kill the app. A real case this catches:

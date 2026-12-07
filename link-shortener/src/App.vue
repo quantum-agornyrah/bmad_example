@@ -7,16 +7,25 @@
 //     → 200 {"longUrl", "custom": {short, kind}}        — custom name accepted
 //     → 400 {"error": …} invalid URL or malformed custom name
 //     → 409 {"error": …} that custom name is already taken
+//   GET /api/links     → 200 {"links": [{short, longUrl, created, kind}…]}
+//                        every LIVE link, newest first (the "Your links" list)
+//   DELETE /api/links/<short>
+//     → 200 {"deleted": "<short>"} — the link stops redirecting; its visitors
+//       then get a server-made "this link is no longer active" page (410)
+//     → 404 {"error": "no such link"} — unknown or already deleted
 //   opening http://localhost:3000/<short> redirects to the long URL (302).
-import { reactive, ref } from 'vue';
+import { onMounted, reactive, ref } from 'vue';
 
-// Must match INVALID_MESSAGE / TAKEN_MESSAGE / CUSTOM_NAME_MESSAGE in
-// server.js exactly — all three strings are part of the acceptance criteria;
-// change them together. The handlers normally show the server's own message;
-// these copies are the up-front guard against stale text.
+// Must match INVALID_MESSAGE / TAKEN_MESSAGE / CUSTOM_NAME_MESSAGE /
+// NO_SUCH_LINK_MESSAGE in server.js exactly — these strings are part of the
+// acceptance criteria; change them together. The handlers normally show the
+// server's own message; these copies are the up-front guard against stale
+// text. (The server's 410 page wording — "this link is no longer active" —
+// lives only in server.js: the server renders that page itself.)
 const INVALID_MESSAGE = "that doesn't look like a valid URL";
 const TAKEN_MESSAGE = 'that short name is already taken — please try another';
 const CUSTOM_NAME_MESSAGE = 'use 2-30 lowercase letters, numbers, or dashes for that name';
+const NO_SUCH_LINK_MESSAGE = 'no such link';
 const GENERIC_ERROR = 'Something went wrong. Please try again.';
 
 const url = ref('');
@@ -24,8 +33,33 @@ const customName = ref('');
 const error = ref('');
 const errorVisible = ref(false);
 const options = ref([]);
+// every live link in the store, newest first — the "Your links" section
+const links = ref([]);
 // short name → 'Copied!' / 'Copy failed', cleared after 2s
 const copied = reactive({});
+
+// Refresh the "Your links" list from the server. A failed load (e.g. the
+// server is mid-restart) simply keeps the list we already show — the forms
+// surface their own errors, so no error refs here.
+async function loadLinks() {
+  try {
+    const res = await fetch('/api/links');
+    const data = await res.json().catch(() => null);
+    if (res.status === 200 && data && Array.isArray(data.links)) {
+      links.value = data.links.map((link) => ({
+        ...link,
+        full: location.origin + '/' + link.short,
+        // human-readable "made at", e.g. '12/7/2026, 3:33:44 PM'
+        when: new Date(link.created).toLocaleString(),
+      }));
+    }
+  } catch {
+    // server not reachable — keep the current list
+  }
+}
+
+// The app opens with the list already visible, not only after a create.
+onMounted(loadLinks);
 
 async function submit(event) {
   event.preventDefault();
@@ -68,6 +102,7 @@ async function submit(event) {
     // this page is served from http://localhost:3000, so origin is the base
     full: location.origin + '/' + option.short,
   }));
+  loadLinks(); // the new links are in the store — keep "Your links" fresh
 }
 
 // Second row: "make it yours" — ask for ONE exact name for whatever URL is
@@ -119,6 +154,43 @@ async function submitCustom(event) {
   // Newest first, and never twice: drop any older entry with the same name.
   options.value = [option, ...options.value.filter((o) => o.short !== option.short)];
   customName.value = '';
+  loadLinks(); // the new link is in the store — keep "Your links" fresh
+}
+
+// Delete button on a "Your links" row. The server retires the link with a
+// tombstone stub, so its old visitors get the server's own "no longer
+// active" page — our only job here is to refresh the list afterwards.
+async function removeLink(link) {
+  // Stale-text lesson, same as the forms: restore this action's own exact
+  // message up front, hidden until a branch actually needs it.
+  error.value = NO_SUCH_LINK_MESSAGE;
+  errorVisible.value = false;
+
+  let res;
+  try {
+    res = await fetch('/api/links/' + encodeURIComponent(link.short), { method: 'DELETE' });
+  } catch {
+    // network failure (server not reachable)
+    error.value = GENERIC_ERROR;
+    errorVisible.value = true;
+    return;
+  }
+
+  if (res.status === 404) {
+    // unknown or already deleted — the row was stale; "already gone" is
+    // what we wanted anyway, so just let the refresh tell the truth.
+    await loadLinks();
+    return;
+  }
+  if (res.status !== 200) {
+    // the server owns the exact wording; fall back if no usable message
+    const data = await res.json().catch(() => null);
+    const fromServer = data && typeof data.error === 'string' ? data.error : '';
+    error.value = fromServer || GENERIC_ERROR;
+    errorVisible.value = true;
+    return;
+  }
+  await loadLinks();
 }
 
 async function copyOption(option) {
@@ -199,6 +271,27 @@ function fallbackCopy(text) {
         </li>
       </ul>
     </section>
+
+    <!-- ticket 3: every live link, read from GET /api/links, newest first -->
+    <section class="your-links">
+      <h2>Your links</h2>
+      <p class="hint">
+        Every link this app has made, newest first. Deleting one stops its
+        short URL — visitors who open it later see it is no longer active.
+      </p>
+      <p v-if="!links.length" class="hint">Nothing here yet — shorten a URL above.</p>
+      <ul class="links">
+        <li v-for="link in links" :key="link.short">
+          <div class="link-row">
+            <a :href="'/' + link.short">{{ link.full }}</a>
+            <span class="kind">{{ link.kind }}</span>
+            <button type="button" class="delete" @click="removeLink(link)">Delete</button>
+          </div>
+          <p class="target" :title="link.longUrl">{{ link.longUrl }}</p>
+          <p class="when">made {{ link.when }}</p>
+        </li>
+      </ul>
+    </section>
   </main>
 </template>
 
@@ -220,4 +313,15 @@ section { margin-top: 1.5rem; }
 .options a { flex: 1; color: #2563eb; text-decoration: none; word-break: break-all; }
 .options a:hover { text-decoration: underline; }
 .kind { font-size: .75rem; color: #888; text-transform: uppercase; letter-spacing: .05em; }
+/* "Your links" rows (ticket 3): row 1 = short link + kind + delete, then the
+   original URL and the "made at" time as quiet detail lines */
+.links { list-style: none; margin: 0; padding: 0; }
+.links li { padding: .6rem .75rem; border: 1px solid #e5e5e5; border-radius: .5rem; margin-bottom: .5rem; background: #fff; }
+.link-row { display: flex; align-items: center; gap: .75rem; }
+.links a { flex: 1; color: #2563eb; text-decoration: none; word-break: break-all; }
+.links a:hover { text-decoration: underline; }
+.links .target { margin: .35rem 0 0; color: #666; font-size: .85rem; word-break: break-all; }
+.links .when { margin: .15rem 0 0; color: #888; font-size: .8rem; }
+button.delete { background: #b91c1c; }
+button.delete:hover { background: #991b1b; }
 </style>

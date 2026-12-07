@@ -11,6 +11,7 @@ const { createServer } = require('../server.js');
 const INVALID_MESSAGE = "that doesn't look like a valid URL";
 const TAKEN_MESSAGE = 'that short name is already taken — please try another';
 const CUSTOM_NAME_MESSAGE = 'use 2-30 lowercase letters, numbers, or dashes for that name';
+const NO_SUCH_LINK_MESSAGE = 'no such link'; // ticket 3: list/delete errors
 // Test-only temp file; the real store at link-shortener/data/ is never touched.
 const TEMP_FILE = path.join(os.tmpdir(), `link-shortener-route-test-${process.pid}.json`);
 
@@ -295,4 +296,198 @@ test('Object.prototype names are not "taken": /constructor links, /toString 404s
   const res = await fetch(`${base}/toString`, { redirect: 'manual' });
   assert.equal(res.status, 404);
   assert.match(await res.text(), /no such link/);
+});
+
+// ---------------------------------------------------------------------------
+// Ticket 3 ("manage your links"): GET /api/links + DELETE /api/links/<short>
+// ---------------------------------------------------------------------------
+
+/** GET /api/links — the "Your links" list. */
+async function listLinks(base) {
+  const res = await fetch(`${base}/api/links`);
+  return { status: res.status, body: await res.json() };
+}
+
+/** DELETE /api/links/<short> — retire one link (tombstone stub). */
+async function deleteLink(base, short) {
+  const res = await fetch(
+    `${base}/api/links/${encodeURIComponent(short)}`,
+    { method: 'DELETE' },
+  );
+  return { status: res.status, body: await res.json() };
+}
+
+/** real pause so `created` timestamps differ — they only carry ms precision */
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+test('GET /api/links on an empty store answers 200 with an empty list', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const { status, body } = await listLinks(base);
+
+  assert.equal(status, 200);
+  assert.deepEqual(body, { links: [] });
+});
+
+test('GET /api/links lists every live link with the documented shape, newest first', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const firstUrl = 'https://example.com/first';
+  await shorten(base, firstUrl, 'first-link');
+  await sleep(5); // keep the created timestamps strictly apart
+  await shorten(base, 'https://example.com/second', 'second-link');
+  await sleep(5);
+  const batch = await shorten(base, 'https://example.com/batch'); // 3 newer links
+
+  const { status, body } = await listLinks(base);
+  assert.equal(status, 200);
+  assert.equal(body.links.length, 5);
+
+  // newest first: the fresh 3-option batch leads, then second, then first.
+  // (The three batch links share one timestamp — their tie order is not part
+  // of the spec, so only their SET is pinned here.)
+  assert.deepEqual(
+    body.links.slice(0, 3).map((l) => l.short).sort(),
+    batch.body.options.map((o) => o.short).sort(),
+  );
+  assert.equal(body.links[3].short, 'second-link');
+  assert.equal(body.links[4].short, 'first-link');
+  for (let i = 1; i < body.links.length; i++) {
+    assert.ok(
+      body.links[i - 1].created >= body.links[i].created,
+      'created must be non-increasing (newest first)',
+    );
+  }
+
+  // every row carries exactly the documented fields…
+  for (const link of body.links) {
+    assert.deepEqual(Object.keys(link).sort(), ['created', 'kind', 'longUrl', 'short']);
+    assert.ok(!Number.isNaN(Date.parse(link.created)), 'created is ISO-8601');
+  }
+  // …with the values the store holds
+  assert.deepEqual(body.links[4], {
+    short: 'first-link',
+    longUrl: firstUrl,
+    created: store['first-link'].created,
+    kind: 'custom',
+  });
+});
+
+test('DELETE a live link answers 200, writes a tombstone stub, and drops it from the list', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  await shorten(base, 'https://example.com/keeper', 'keeper');
+  const doomedUrl = 'https://example.com/doomed';
+  await shorten(base, doomedUrl, 'doomed');
+
+  const { status, body } = await deleteLink(base, 'doomed');
+  assert.equal(status, 200);
+  assert.deepEqual(body, { deleted: 'doomed' });
+
+  // tombstone stub in the store AND on disk: the entry is kept in place,
+  // marked deleted (longUrl etc. still there — it is a stub, not an erasure)
+  assert.equal(store.doomed.deleted, true);
+  const onDisk = JSON.parse(fs.readFileSync(TEMP_FILE, 'utf8'));
+  assert.equal(onDisk.doomed.deleted, true);
+  assert.equal(onDisk.doomed.longUrl, doomedUrl);
+
+  // gone from the list; every OTHER link stays listed untouched
+  const list = await listLinks(base);
+  assert.deepEqual(list.body.links.map((l) => l.short), ['keeper']);
+});
+
+test('DELETE an unknown or inherited name 404s with "no such link" and changes nothing', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  // 'constructor' is an INHERITED property — the story 2 lesson again: the
+  // hasOwn guard must read it as unknown, not as a deletable link
+  for (const name of ['never-existed', 'constructor']) {
+    const { status, body } = await deleteLink(base, name);
+    assert.equal(status, 404, `expected 404 for ${name}`);
+    assert.deepEqual(body, { error: NO_SUCH_LINK_MESSAGE });
+  }
+  assert.deepEqual(store, {});
+  assert.ok(!fs.existsSync(TEMP_FILE), 'nothing must be written to disk');
+});
+
+test('deleting the same short twice 404s the second time — store and disk byte-identical', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  await shorten(base, 'https://example.com/x', 'once');
+  assert.equal((await deleteLink(base, 'once')).status, 200);
+  const storeSnapshot = JSON.parse(JSON.stringify(store));
+  const diskBefore = fs.readFileSync(TEMP_FILE);
+
+  // already-deleted answers exactly like unknown — and touches NOTHING
+  const { status, body } = await deleteLink(base, 'once');
+  assert.equal(status, 404);
+  assert.deepEqual(body, { error: NO_SUCH_LINK_MESSAGE });
+  assert.deepEqual(store, storeSnapshot);
+  assert.deepEqual(fs.readFileSync(TEMP_FILE), diskBefore, 'disk file must be byte-identical');
+});
+
+test('GET a deleted short answers 410 "this link is no longer active", never the original', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const keepUrl = 'https://example.com/keep-me';
+  await shorten(base, keepUrl, 'keeper');
+  const goneUrl = 'https://example.com/must-stay-hidden';
+  await shorten(base, goneUrl, 'retired');
+  assert.equal((await deleteLink(base, 'retired')).status, 200);
+
+  const res = await fetch(`${base}/retired`, { redirect: 'manual' });
+  assert.equal(res.status, 410);
+  assert.equal(res.headers.get('location'), null, 'a deleted link must never redirect');
+  const html = await res.text();
+  assert.match(html, /this link is no longer active/); // exact PRD wording
+  assert.ok(!html.includes(goneUrl), 'the original URL must never appear');
+
+  // other links survive untouched: same 302 with the exact Location
+  const other = await fetch(`${base}/keeper`, { redirect: 'manual' });
+  assert.equal(other.status, 302);
+  assert.equal(other.headers.get('location'), keepUrl);
+  await other.body.cancel();
+
+  // a never-existed name keeps the unchanged story 1 answer: 404 "no such link"
+  const missing = await fetch(`${base}/never-existed`, { redirect: 'manual' });
+  assert.equal(missing.status, 404);
+  assert.match(await missing.text(), /no such link/);
+});
+
+test('a deleted name is free again: a custom request replaces the tombstone with a fresh link', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  await shorten(base, 'https://example.com/old', 're-used');
+  assert.equal((await deleteLink(base, 're-used')).status, 200);
+
+  // same rules as any free name: 200, not 409 — and the stub is replaced
+  const newUrl = 'https://example.com/new';
+  const { status, body } = await shorten(base, newUrl, 're-used');
+  assert.equal(status, 200);
+  assert.equal(body.longUrl, newUrl);
+  assert.deepEqual(body.custom, { short: 're-used', kind: 'custom' });
+  assert.equal(store['re-used'].deleted, undefined, 'tombstone must be gone');
+
+  // the fresh link redirects to its NEW original and is listed again
+  const res = await fetch(`${base}/re-used`, { redirect: 'manual' });
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('location'), newUrl);
+  await res.body.cancel();
+  const list = await listLinks(base);
+  assert.deepEqual(list.body.links.map((l) => l.short), ['re-used']);
+  assert.equal(list.body.links[0].longUrl, newUrl);
 });
