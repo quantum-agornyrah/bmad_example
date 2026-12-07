@@ -64,6 +64,7 @@ test('validateCustomName rejects malformed and reserved names', () => {
     'x'.repeat(31), // one past the 30-char maximum
     'my project', // spaces
     'my_project!', // underscore and bang are not allowed
+    '   ', // whitespace only — trimming leaves nothing
     '-lead', // must START with a letter or digit
     'a-', // must also END with one — a dangling dash is not a name
     'my-project-', // …same rule at 12 characters

@@ -8,9 +8,9 @@ baseline_revision: 'e6d78073be709495f4796dab0676aec6ffed5dd0'
 route: full
 route_source: pinned
 risk: low
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: [AGENTS.md]
 ---
@@ -27,7 +27,7 @@ context: [AGENTS.md]
 
 **Always:**
 - Exact user-facing strings: taken name → "that short name is already taken — please try another"; malformed name → "use 2-30 lowercase letters, numbers, or dashes for that name"; invalid URL keeps "that doesn't look like a valid URL".
-- Custom names are normalized (trimmed, lowercased) before validating and storing, so `MyProject` and `myproject` are the same name; allowed pattern is `[a-z0-9][a-z0-9-]{1,29}` (starts letter/digit, total 2-30 chars) and `api` is reserved.
+- Custom names are normalized (trimmed, lowercased) before validating and storing, so `MyProject` and `myproject` are the same name; allowed pattern is `[a-z0-9][a-z0-9-]{0,28}[a-z0-9]` (starts AND ends with a letter/digit, total 2-30 chars — user renegotiated 2026-12-07: trailing dashes are malformed) and `api` is reserved.
 - The taken check is `store[name]` existence, done BEFORE any write; a rejected request leaves the store and the disk file byte-identical.
 - Custom links are stored in the same shape with `kind: "custom"`; they redirect through the existing `GET /<short>` path unchanged.
 - The story 1 matrix (3 mixed options, invalid URL, 302, 404, duplicates) keeps passing; the existing 22 tests stay green and unchanged.
@@ -63,9 +63,9 @@ context: [AGENTS.md]
 ## Tasks & Acceptance
 
 **Execution:**
-- [x] `link-shortener/server.js` -- add `validateCustomName(input)` pure helper (trim, lowercase, `/^[a-z0-9][a-z0-9-]{1,29}$/`, not `api`; returns normalized name or null) and export it; in `handleShorten` after URL validation: if body has non-empty string `custom` → validate name (400 malformed message) → `store[name]` exists → 409 taken message, nothing written → else store `{longUrl, created, kind:"custom"}`, `saveStore`, 200 `{longUrl, custom:{short:name, kind:"custom"}}`; no `custom` field → existing 3-option path untouched -- whole backend
+- [x] `link-shortener/server.js` -- add `validateCustomName(input)` pure helper (trim, lowercase, `/^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$/`, not `api`; returns normalized name or null) and export it; in `handleShorten` after URL validation: if body has non-empty string `custom` → validate name (400 malformed message) → `store[name]` exists → 409 taken message, nothing written → else store `{longUrl, created, kind:"custom"}`, `saveStore`, 200 `{longUrl, custom:{short:name, kind:"custom"}}`; no `custom` field → existing 3-option path untouched -- whole backend
 - [x] `link-shortener/src/App.vue` -- second form row: custom-name input + "Use that name" button (own `<form>` so Enter works on each row independently); handler POSTs `{url: url.value, custom: name}` to `/api/shorten`; 200 → unshift the custom option into `options` (dedupe by `short`) and clear the custom input; 409/400 → show the server's exact message via the existing error refs; keep the stale-text lesson (each form restores its own message at submit start, hidden until a branch needs it) -- whole frontend
-- [x] `link-shortener/test/shorten.test.js` -- append: accepts `myproject`, `my-project-2`; rejects `""`, `"a"` (too short), 31 chars, `"my project"`, `"my_project!"`, `"-lead"`, `"api"`; normalizes `"MyProject "` → `"myproject"` -- pins the name rules
+- [x] `link-shortener/test/shorten.test.js` -- append: accepts `myproject`, `my-project-2`; rejects `""`, `"a"` (too short), 31 chars, `"my project"`, `"my_project!"`, `"-lead"`, `"a-"` (trailing dash), `"api"`; normalizes `"MyProject "` → `"myproject"` -- pins the name rules
 - [x] `link-shortener/test/routes.test.js` -- extend `shorten()` with optional `custom`; add tests: free name → 200 + persisted `kind:"custom"`; GET /myproject → 302 exact Location; taken → 409 + exact message + store/disk unchanged + original still 302s to its own URL; malformed → 400 + exact message + nothing created; `MyProject` vs existing `myproject` → 409 -- proves the I/O matrix
 - [x] Verification cleanup per plan below; commit local only -- hygiene
 
@@ -77,10 +77,15 @@ context: [AGENTS.md]
 
 ## Implementation Notes
 
+- 2026-12-07: matrix audit found the frozen regex (accepted trailing dashes) contradicted the frozen matrix row (`"a-"` → 400). User renegotiated: trailing dashes are malformed. Frozen Always line amended to `[a-z0-9][a-z0-9-]{0,28}[a-z0-9]`; fix sent back to the implementer (regex + comment + `"a-"` reject case).
 ## Plan Change Log
 
 ## Review Triage Log
 
+- Verdicts: high 0 · medium 2 · low 1 · false 0 · maybe-false 0 (quick lens, pass 1)
+- medium | patch | `server.js handleShorten` — whitespace-only `custom` string passes `parsed.custom.trim()` truthiness check, skips custom mode and runs the 3-option write path: click on empty name field persists 3 junk links and the UI shows GENERIC_ERROR. Verified: line 534 condition; 200-with-`options` hits the `!data.custom` guard. Action: route ANY string `custom` to custom mode so blank → 400 malformed message; tests added.
+- medium | patch | `server.js` — plain-object store means `store[name]` (line 555) and `store[short]` (line 599) see inherited `Object.prototype` props: valid free name `constructor` gets a false 409 (violates frozen "Custom name free" row); `GET /constructor` 500s instead of 404 (pre-existing GET side, now reachable via user-chosen names). Verified: `JSON.parse('{}')` store — `store['constructor']` truthy, `Object.hasOwn` false. Action: `Object.hasOwn` at both lookups; tests added.
+- low | rejected | `server.js handleShorten` — on `saveStore` throw (disk full/read-only) the in-memory `store[name]` stays set → phantom 409 until restart. Real but only reachable under disk failure (not everyday use), the identical pattern shipped accepted in story 1's 3-option path, and the fix adds a rollback branch (more than a direct correction) — rejected per the low-finding rule.
 ## Design Notes
 
 - One endpoint, two modes: `POST /api/shorten` with optional `custom` — the body is already parsed there, and one route keeps the beginner-readable single-path server. A separate `/api/custom` endpoint was rejected as extra wiring for identical work.

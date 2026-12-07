@@ -251,7 +251,9 @@ test('a malformed custom name is rejected 400 and nothing is created', async (t)
   const { server, base } = await startApp(store);
   teardown(t, server);
 
-  for (const bad of ['my project!', 'a', '-lead', 'a-', 'api']) {
+  // '' and '   ' must enter custom mode and fail too — never fall through
+  // to the 3-option path and silently create links nobody asked for
+  for (const bad of ['my project!', 'a', '-lead', 'a-', 'api', '', '   ']) {
     const { status, body } = await shorten(base, 'https://example.com/x', bad);
     assert.equal(status, 400, `expected 400 for ${JSON.stringify(bad)}`);
     assert.equal(body.error, CUSTOM_NAME_MESSAGE);
@@ -274,4 +276,23 @@ test('custom names are case-folded: "MyProject" on a taken name gets 409', async
   assert.equal(retryStatus, 409);
   assert.equal(retryBody.error, TAKEN_MESSAGE);
   assert.deepEqual(store, storeSnapshot, 'case-folded clash must not touch the store');
+});
+
+test('Object.prototype names are not "taken": /constructor links, /toString 404s', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  // 'constructor' is free — the taken check must use Object.hasOwn, not a
+  // plain store[name] lookup that also sees inherited properties
+  const longUrl = 'https://example.com/own-name';
+  const { status, body } = await shorten(base, longUrl, 'constructor');
+  assert.equal(status, 200);
+  assert.deepEqual(body.custom, { short: 'constructor', kind: 'custom' });
+
+  // and a redirect lookup on a name we never saved must answer with the
+  // 404 page — not "find" Object.prototype.toString and crash into a 500
+  const res = await fetch(`${base}/toString`, { redirect: 'manual' });
+  assert.equal(res.status, 404);
+  assert.match(await res.text(), /no such link/);
 });

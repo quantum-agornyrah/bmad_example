@@ -521,19 +521,19 @@ function createServer({ store, file = DATA_FILE }) {
       if (res.writableEnded) return; // connection already answered/gone
       try {
         let input = '';
-        let requested = ''; // custom short name, only if the client asked for one
+        let requested; // custom name as sent; undefined = "no custom mode"
         try {
           // We expect {"url": "https://…"} plus an optional
           // {"custom": "myproject"}. Anything we can't read as JSON (or
           // without a string url field) simply counts as empty input, which
           // validateUrl rejects with the standard 400 below. A custom field
-          // that is missing, not a string, or blank just means "no custom
-          // name" — the original 3-option path runs.
+          // that is missing or not a string means "no custom name" — the
+          // 3-option path runs. ANY string, even blank, enters custom mode:
+          // a blank name then fails validateCustomName and gets the exact
+          // 400 answer, instead of silently creating 3 links nobody asked for.
           const parsed = JSON.parse(body || '');
           if (parsed && typeof parsed.url === 'string') input = parsed.url;
-          if (parsed && typeof parsed.custom === 'string' && parsed.custom.trim()) {
-            requested = parsed.custom;
-          }
+          if (parsed && typeof parsed.custom === 'string') requested = parsed.custom;
         } catch {
           input = ''; // malformed JSON → treated as not a valid URL
         }
@@ -544,15 +544,19 @@ function createServer({ store, file = DATA_FILE }) {
         const longUrl = input.trim();
 
         // --- custom-name mode: the client asked for ONE exact name ----------
-        if (requested) {
+        if (requested !== undefined) {
           const name = validateCustomName(requested);
           if (!name) {
             return sendJson(res, 400, { error: CUSTOM_NAME_MESSAGE }); // nothing saved
           }
           // The "never overwrite" promise, in one line: we only READ the
           // store here and answer 409 BEFORE any write — a rejected request
-          // never touches the store object or the disk file.
-          if (store[name]) {
+          // never touches the store object or the disk file. The read uses
+          // Object.hasOwn, not store[name]: the store is a plain object, so
+          // a plain lookup also sees INHERITED properties — a free name like
+          // 'constructor' would otherwise look taken. hasOwn counts only
+          // links we actually saved.
+          if (Object.hasOwn(store, name)) {
             return sendJson(res, 409, { error: TAKEN_MESSAGE });
           }
           // Free: store it in the SAME shape as generated links (kind gains
@@ -596,7 +600,11 @@ function createServer({ store, file = DATA_FILE }) {
     // 2) store lookup — single-segment paths only
     const short = shortNameFromPath(pathname);
     if (short !== null) {
-      const entry = store[short];
+      // Object.hasOwn, not store[short]: a plain lookup on the plain-object
+      // store also finds INHERITED properties — /constructor would "find"
+      // Object's constructor function and the 302 would crash into a 500
+      // instead of showing the 404 page. hasOwn counts real links only.
+      const entry = Object.hasOwn(store, short) ? store[short] : undefined;
       if (entry) {
         // THE REDIRECT — 302 means "go to this other address instead";
         // browsers follow it automatically, so the visitor lands on the
