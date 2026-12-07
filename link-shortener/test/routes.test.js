@@ -6,16 +6,16 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const { createApp } = require('../server.js');
+const { createServer } = require('../server.js');
 
 const INVALID_MESSAGE = "that doesn't look like a valid URL";
 // Test-only temp file; the real store at link-shortener/data/ is never touched.
 const TEMP_FILE = path.join(os.tmpdir(), `link-shortener-route-test-${process.pid}.json`);
 
-/** Boot the app against a fresh in-memory store on an ephemeral 127.0.0.1 port. */
+/** Boot the server against a fresh in-memory store on an ephemeral 127.0.0.1 port. */
 async function startApp(store) {
-  const app = createApp(store, TEMP_FILE);
-  const server = app.listen(0, '127.0.0.1');
+  const server = createServer({ store, file: TEMP_FILE });
+  server.listen(0, '127.0.0.1');
   await new Promise((resolve) => server.once('listening', resolve));
   return { server, base: `http://127.0.0.1:${server.address().port}` };
 }
