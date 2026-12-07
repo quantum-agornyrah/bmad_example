@@ -171,7 +171,7 @@ function shuffle(arr, rng) {
   return a;
 }
 
-module.exports = { validateUrl, generateOptions, deriveWords, slugFor };
+module.exports = { validateUrl, generateOptions, deriveWords, slugFor, createApp };
 
 // ---------------------------------------------------------------------------
 // JSON file store — data/links.json
@@ -190,9 +190,9 @@ function loadStore() {
   }
 }
 
-function saveStore(store) {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
-  fs.writeFileSync(DATA_FILE, JSON.stringify(store, null, 2) + '\n');
+function saveStore(store, file = DATA_FILE) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(store, null, 2) + '\n');
 }
 
 // ---------------------------------------------------------------------------
@@ -229,7 +229,7 @@ function notFoundPage(short) {
 </html>`;
 }
 
-function createApp(store) {
+function createApp(store, file = DATA_FILE) {
   const app = express();
 
   app.use(express.json());
@@ -247,7 +247,7 @@ function createApp(store) {
     for (const option of options) {
       store[option.short] = { longUrl, created, kind: option.kind };
     }
-    saveStore(store);
+    saveStore(store, file);
     res.json({ longUrl, options });
   });
 
