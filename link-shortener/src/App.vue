@@ -456,27 +456,36 @@ function fallbackCopy(text) {
 
 <template>
   <main>
-    <h1>Shorten &amp; share</h1>
-    <p class="hint">Paste a long URL and get 3 short links to share.</p>
+    <header>
+      <span class="mark" aria-hidden="true">→</span>
+      <div>
+        <p class="eyebrow">Link shortener</p>
+        <h1>Shorten &amp; share</h1>
+      </div>
+    </header>
+    <p class="tagline">Paste a long URL and get 3 short links to share.</p>
 
-    <form @submit="submit">
-      <input v-model="url" type="text"
-             placeholder="https://example.com/a/very/long/path"
-             autocomplete="off" spellcheck="false" autofocus>
-      <button type="submit">Shorten</button>
-    </form>
+    <!-- the command panel: everything you DO lives in one lifted card -->
+    <div class="panel">
+      <form @submit="submit">
+        <input v-model="url" type="text"
+               placeholder="https://example.com/a/very/long/path"
+               autocomplete="off" spellcheck="false" autofocus>
+        <button type="submit">Shorten</button>
+      </form>
 
-    <!-- own <form> per row, so Enter in either field submits only that row -->
-    <form class="custom-row" @submit="submitCustom">
-      <input v-model="customName" type="text"
-             placeholder="your own name, e.g. myproject"
-             autocomplete="off" spellcheck="false">
-      <button type="submit">Use that name</button>
-    </form>
+      <!-- own <form> per row, so Enter in either field submits only that row -->
+      <form class="custom-row" @submit="submitCustom">
+        <input v-model="customName" type="text"
+               placeholder="your own name, e.g. myproject"
+               autocomplete="off" spellcheck="false">
+        <button type="submit">Use that name</button>
+      </form>
 
-    <p v-if="errorVisible" class="error">{{ error }}</p>
+      <p v-if="errorVisible" class="error">{{ error }}</p>
+    </div>
 
-    <section v-if="options.length">
+    <section v-if="options.length" class="panel">
       <h2>Your short links</h2>
       <p class="hint">
         Copy the one you like — copying is what saves it as a real link.
@@ -497,7 +506,7 @@ function fallbackCopy(text) {
 
     <!-- ticket 3: every live link, read from GET /api/links, newest first;
          ticket 4 adds the per-row expiry controls and the QR button -->
-    <section class="your-links">
+    <section class="your-links panel">
       <h2>Your links</h2>
       <p class="hint">
         Every link this app has made, newest first. Deleting one stops its
@@ -505,7 +514,7 @@ function fallbackCopy(text) {
         A date stops the link at the end of that day instead, and QR shows a
         code a phone on the same Wi-Fi can scan.
       </p>
-      <p v-if="!links.length" class="hint">Nothing here yet — shorten a URL above.</p>
+      <p v-if="!links.length" class="empty">Nothing here yet — shorten a URL above.</p>
       <ul class="links">
         <li v-for="link in links" :key="link.short">
           <div class="link-row">
@@ -531,14 +540,19 @@ function fallbackCopy(text) {
         </li>
       </ul>
     </section>
+
+    <footer>everything lives in data/links.json on this machine</footer>
   </main>
 </template>
 
 <style>
 /* ---------------------------------------------------------------------------
    THE DESIGN — "quiet tool" direction, chosen with the UX designer 2026-12-08.
-   The whole look lives in these rules; the template and logic never move.
-   The ideas, so a future reader can keep them:
+   First pass restyled the colors and type; the user asked for a visible jump,
+   so the second pass added STRUCTURE: a brand header, a command panel, one
+   card per list, a designed empty state, an ambient glow. Template changes
+   were wrappers and labels only — every binding and string untouched, and
+   the logic never moved. The ideas, so a future reader can keep them:
    - ONE voice per screen: the dark "Shorten" button is the only shout.
      Everything else is a ghost (outline) button, and Delete just whispers red.
    - The short links ARE the product → they wear a monospace font, like the
@@ -567,13 +581,32 @@ function fallbackCopy(text) {
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
   color-scheme: light; /* the date picker stays light to match               */
 }
-body { font-family: system-ui, sans-serif; margin: 0; background: var(--canvas); color: var(--body); -webkit-font-smoothing: antialiased; }
-main { max-width: 40rem; margin: 3.5rem auto; padding: 0 1.25rem; }
-h1 { font-size: 1.5rem; font-weight: 600; letter-spacing: -.02em; color: var(--ink); margin: 0 0 .25rem; }
+body { font-family: system-ui, sans-serif; margin: 0; color: var(--body); -webkit-font-smoothing: antialiased;
+  /* ambient indigo glow behind the header — the "alive" feeling, so faint
+     you only notice it when it's gone */
+  background: radial-gradient(50rem 24rem at 50% -6rem, rgb(79 70 229 / .07), transparent 70%) var(--canvas); }
+main { max-width: 40rem; margin: 4rem auto; padding: 0 1.25rem; }
+
+/* brand header: a mark + tiny eyebrow label above the title — the two things
+   that make a screen read as "an app" instead of "a form" */
+header { display: flex; align-items: center; gap: .8rem; }
+.mark { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: .65rem; background: var(--ink); color: #fff; font-size: 1.15rem; font-weight: 600; box-shadow: 0 4px 12px -4px rgb(24 24 27 / .4); }
+.eyebrow { margin: 0 0 .1rem; font-size: .6875rem; font-weight: 600; text-transform: uppercase; letter-spacing: .14em; color: var(--accent); }
+h1 { font-size: 1.5rem; font-weight: 600; letter-spacing: -.02em; color: var(--ink); margin: 0; }
 h2 { font-size: 1.05rem; font-weight: 600; letter-spacing: -.01em; color: var(--ink); margin: 0 0 .35rem; }
-.hint { color: var(--muted); font-size: .875rem; line-height: 1.5; margin: 0 0 1.1rem; }
-form { display: flex; gap: .5rem; margin-top: .9rem; }
-form.custom-row { margin-top: .5rem; }
+.tagline { color: var(--muted); font-size: .9375rem; margin: .5rem 0 1.5rem; }
+.hint { color: var(--muted); font-size: .875rem; line-height: 1.5; margin: 0 0 1rem; }
+
+/* panels: the structural pass 2026-12-08 — everything lives in lifted cards
+   (a command panel, then one panel per list) instead of loose rows floating
+   on a page. Soft two-layer shadow: close + tight, far + faint. */
+.panel { margin-top: 1.5rem; padding: 1.15rem 1.25rem; background: var(--surface); border: 1px solid var(--border); border-radius: .875rem; box-shadow: 0 1px 2px rgb(0 0 0 / .04), 0 12px 32px -16px rgb(0 0 0 / .12); }
+section.panel { margin-top: 1.25rem; }
+
+form { display: flex; gap: .5rem; margin-top: 0; }
+/* the custom-name row is a SECONDARY mode: a hairline separates it from the
+   main action, so the panel reads "one thing, plus an option" */
+form.custom-row { margin-top: .85rem; padding-top: .85rem; border-top: 1px solid var(--border); }
 
 /* inputs: white on the canvas, and a soft indigo ring when focused —
    a keyboard user can ALWAYS see where they are (focus-visible = keyboard
@@ -598,14 +631,16 @@ button.delete:hover { background: var(--danger-wash); border-color: var(--danger
 
 .error { color: #b91c1c; font-size: .875rem; font-weight: 500; margin: .85rem 0 0; }
 
-/* sections sit on hairlines — structure without boxes */
-section { margin-top: 2.75rem; padding-top: 1.75rem; border-top: 1px solid var(--border); }
+/* the empty state is a real state — designed, not an afterthought sentence */
+.empty { margin: 0; padding: 1.4rem 1rem; text-align: center; color: var(--muted); font-size: .875rem; border: 1px dashed var(--border-strong); border-radius: .625rem; background: var(--canvas); }
 
-/* the short link chip: monospace, on a quiet fill — a product decision made
-   visible (design comment at the top) */
+/* rows live INSIDE panels, so they are deliberately recessed instead of
+   lifted: a faint canvas-tinted well with a hairline, no shadow of their own
+   (the panel carries the lift — two stacked shadows would look muddy) */
 .options, .links { list-style: none; margin: 0; padding: 0; }
-.options li, .links li { padding: .75rem 1rem; border: 1px solid var(--border); border-radius: .625rem; margin-bottom: .5rem; background: var(--surface); box-shadow: 0 1px 2px rgb(0 0 0 / .04); transition: border-color .15s ease; }
-.options li:hover, .links li:hover { border-color: var(--border-strong); }
+.options li, .links li { padding: .7rem .9rem; border: 1px solid var(--border); border-radius: .625rem; margin-bottom: .5rem; background: var(--canvas); transition: border-color .15s ease, background-color .15s ease; }
+.options li:hover, .links li:hover { border-color: var(--border-strong); background: var(--surface); }
+.options li:last-child, .links li:last-child { margin-bottom: 0; }
 .options li { display: flex; align-items: center; gap: .75rem; }
 .options a, .links a { flex: 1; font-family: var(--mono); font-size: .875rem; color: var(--accent); text-decoration: none; word-break: break-all; }
 .options a:hover, .links a:hover { text-decoration: underline; text-underline-offset: 3px; }
@@ -623,6 +658,9 @@ section { margin-top: 2.75rem; padding-top: 1.75rem; border-top: 1px solid var(-
 .expiry-row input[type="date"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 .expiry-state { color: var(--muted); font-size: .75rem; }
 .qr-code { display: block; margin-top: .65rem; width: 9rem; height: 9rem; padding: .5rem; background: #fff; border: 1px solid var(--border); border-radius: .625rem; box-shadow: 0 1px 2px rgb(0 0 0 / .04); }
+
+/* the honest footer: one faint line about where your data actually lives */
+footer { margin: 2.5rem 0 1rem; text-align: center; color: var(--faint); font-size: .75rem; }
 
 /* respect people whose systems ask for less motion */
 @media (prefers-reduced-motion: reduce) {
