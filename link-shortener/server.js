@@ -11,7 +11,7 @@
 //      file that IS our database.
 //   3. THE HTTP SERVER — the public face. A browser opens a connection on a
 //      port and sends a request line like `GET /a-very-long HTTP/1.1`; we
-//      answer with a status + headers + body. This server answers six
+//      answer with a status + headers + body. This server answers eight
 //      kinds of requests:
 //        POST   /api/shorten       → answer 3 short link PROPOSALS — or save 1
 //                             under your own name, if you send a `custom`
@@ -22,18 +22,27 @@
 //                             section of the Vue app reads this)
 //        DELETE /api/links/<short> → retire one link; its visitors then get
 //                             a "this link is no longer active" page
+//        POST   /api/links/<short>/expiry
+//                             → set or clear a link's expiry date (ticket 4:
+//                             a link whose date has passed shows a "this link
+//                             has expired" page instead of redirecting)
+//        GET    /api/info          → the LAN base URL the app turns into QR
+//                             codes, so a phone on the same Wi-Fi knows what
+//                             address to encode
 //        GET  /<short>      → 302 redirect to the long URL (the whole point)
 //        GET  / or /assets/… → hand out the built Vue app from dist/
 //
-// The three Node building blocks used here:
+// The four Node building blocks used here:
 //   http — speaks the HTTP protocol (what browsers speak)
 //   fs   — the file system (reading/writing plain files)
 //   path — joins file paths correctly on every OS
+//   os   — machine info; we only use it to look up the home-network IP
 // ===========================================================================
 
-const http = require('http'); // Node's built-in HTTP server/client
-const fs = require('fs');     // file system access (read/write files)
-const path = require('path'); // join/inspect file paths cross-platform
+const http = require('http');  // Node's built-in HTTP server/client
+const fs = require('fs');      // file system access (read/write files)
+const path = require('path');  // join/inspect file paths cross-platform
+const os = require('os');      // network interfaces (for the LAN base URL)
 
 // ---------------------------------------------------------------------------
 // 1) PURE HELPERS (exported for tests)
@@ -284,10 +293,15 @@ function shuffle(arr, rng) {
 // ---------------------------------------------------------------------------
 // 2) JSON FILE STORE — data/links.json   (this file IS our database)
 // Shape: { "<short>": { longUrl, created: ISO-8601,
-//                       kind: 'code' | 'slug' | 'custom' } }
+//                       kind: 'code' | 'slug' | 'custom',
+//                       expires?: ISO-8601 } }
 // An entry only lands here once it has been COMMITTED: by a custom-name
 // request (typing a name is a commitment) or by POST /api/links (clicking
 // "Copy" on a generated proposal). The plain 3-option shorten never writes.
+// The optional `expires` (ticket 4) is the END of the chosen day, stored as
+// local end-of-day in ISO form — a link stops redirecting once the clock
+// passes it. No field = the link lives forever; clearing the date simply
+// deletes the field again.
 // A DELETED link keeps a "tombstone" stub in place of its entry (ticket 3):
 // the same object plus `deleted: true`. The stub never redirects and never
 // appears in the list — it exists so visitors of the old short name get an
@@ -345,6 +359,13 @@ const CUSTOM_NAME_MESSAGE = 'use 2-30 lowercase letters, numbers, or dashes for 
 // visitor of a deleted link sees. Both are acceptance-criteria text.
 const NO_SUCH_LINK_MESSAGE = 'no such link';
 const GONE_MESSAGE = 'this link is no longer active';
+// Ticket 4 ("timebox & go paper") wording: the exact PRD sentence the
+// visitor of an EXPIRED link sees (like GONE_MESSAGE it is acceptance-
+// criteria text and lives only in this page), the JSON error for a date the
+// server cannot use, and the LAN base the QR codes are built from. The Vue
+// UI mirrors EXPIRY_MESSAGE — change them together.
+const EXPIRED_MESSAGE = 'this link has expired';
+const EXPIRY_MESSAGE = 'that does not look like a date — use YYYY-MM-DD, e.g. 2030-01-15';
 
 // Where `vite build` puts the compiled Vue app. Only exists after a build.
 const DIST_DIR = path.join(__dirname, 'dist');
@@ -440,6 +461,43 @@ function gonePage(short) {
 }
 
 /**
+ * The HTML page shown for an EXPIRED short link (ticket 4). Built exactly
+ * like gonePage — the short name is HTML-escaped the same way (same XSS
+ * defense), same styles — but with its own wording, because the two answers
+ * tell the visitor different stories: "no longer active" means the owner
+ * deleted it, "this link has expired" means its chosen date passed. Both
+ * are 410: the link existed here and is gone, and the visitor must NEVER
+ * reach the original page (epic constraint C2).
+ */
+function expiredPage(short) {
+  const safe = String(short).replace(/[&<>"']/g, (c) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  })[c]);
+  return `<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${EXPIRED_MESSAGE}</title>
+<style>
+  body { font-family: system-ui, sans-serif; display: grid; place-items: center; min-height: 100vh; margin: 0; background: #fafafa; color: #222; }
+  main { text-align: center; }
+  h1 { font-size: 1.4rem; }
+  p { color: #666; }
+  a { color: #2563eb; }
+</style>
+</head>
+<body>
+<main>
+  <h1>${EXPIRED_MESSAGE}</h1>
+  <p><code>/${safe}</code> is past its expiry date.</p>
+  <p><a href="/">Shorten a URL</a></p>
+</main>
+</body>
+</html>`;
+}
+
+/**
  * Send a complete response: status code + Content-Type header + body.
  * `res` is Node's response object — think of it as the reply being written
  * back down the socket to the browser. writeHead sets status+headers,
@@ -527,6 +585,28 @@ function shortNameFromPath(pathname) {
   const name = pathname.slice(1); // drop the leading '/'
   if (!name || name.includes('/')) return null;
   return name;
+}
+
+/**
+ * The machine's home-network IPv4 address — the one a phone on the same
+ * Wi-Fi can actually reach (localhost means "this phone itself" to a phone).
+ * os.networkInterfaces() lists every network adapter by name — Wi-Fi, but
+ * also VPN tunnels, Docker, etc., each with one or more addresses. We walk
+ * them all and take the FIRST non-internal IPv4 we find ("internal" is
+ * Node's word for the loopback 127.0.0.1 that only the machine itself sees;
+ * IPv6 addresses are skipped because home Wi-Fi routing is IPv4 here).
+ * On a laptop the first hit is almost always the Wi-Fi/Ethernet card, so
+ * "first non-internal IPv4 wins" is the right, dead-simple answer for a
+ * personal machine — documented, not an oversight. No LAN address at all
+ * (offline desktop, odd VM) → null, and the caller says so honestly.
+ */
+function lanIp() {
+  for (const addresses of Object.values(os.networkInterfaces())) {
+    for (const net of addresses || []) {
+      if (net.family === 'IPv4' && !net.internal) return net.address;
+    }
+  }
+  return null;
 }
 
 /** Does dist/ exist? (statSync throws when missing → translate to false.) */
@@ -743,6 +823,10 @@ function createServer({ store, file = DATA_FILE }) {
         longUrl: store[short].longUrl,
         created: store[short].created,
         kind: store[short].kind,
+        // Optional (ticket 4): only a link that HAS an expiry carries the
+        // field. Rows without it stay byte-identical to story 3's shape —
+        // no-expiry links behave exactly as before, list included.
+        ...(store[short].expires ? { expires: store[short].expires } : {}),
       }))
       .sort((a, b) => (a.created < b.created ? 1 : a.created > b.created ? -1 : 0));
     sendJson(res, 200, { links });
@@ -772,11 +856,94 @@ function createServer({ store, file = DATA_FILE }) {
   }
 
   /**
+   * POST /api/links/<short>/expiry — set or clear one link's expiry date
+   * (ticket 4). The body is {"expires": "YYYY-MM-DD"} to set, or {"expires":
+   * ""} to clear (the date input delivers exactly these two shapes). The
+   * chosen day is when a link may still be clicked ALL THROUGH it, so the
+   * stored instant is that day's END in the computer's LOCAL time:
+   * new Date(2030, 0, 15, 23, 59, 59, 999) — local 11:59:59.999 PM on
+   * Jan 15 — converted to ISO for storage. A past date simply expires the
+   * link right away; clearing makes it live again.
+   * Answers:
+   *   404 NO_SUCH_LINK_MESSAGE   unknown, deleted, or a guarded path — nothing touched
+   *   400 EXPIRY_MESSAGE         missing/unreadable body or a date we can't use
+   *   200 {expiry, expires}      set: stored, on disk BEFORE the answer
+   *   200 {expires: null}        cleared
+   * The date string is re-checked here even though the browser's date input
+   * only produces YYYY-MM-DD: hand-crafted POSTs exist. The regex alone is
+   * not enough — '2030-02-30' matches it but is no real date, so we rebuild
+   * the day from its parts and compare. (JS Dates ROLL OVER impossible
+   * parts: Feb 30 silently becomes Mar 2 — spotting the rollover is what
+   * the three comparisons catch.)
+   */
+  async function handleSetExpiry(req, res, pathname) {
+    try {
+      // The name is what sits BETWEEN '/api/links/' and the '/expiry' tail:
+      // '/api/links/myproject/expiry' → 'myproject'.
+      const short = pathname.slice('/api/links/'.length, -'/expiry'.length);
+      // Same guards as DELETE, same reasons: single-segment only, and
+      // Object.hasOwn so '/api/links/constructor/expiry' cannot "find" an
+      // inherited property; tombstones are not live links.
+      const entry =
+        short && !short.includes('/') && Object.hasOwn(store, short) ? store[short] : null;
+      if (!entry || entry.deleted === true) {
+        return sendJson(res, 404, { error: NO_SUCH_LINK_MESSAGE }); // nothing touched
+      }
+      const parsed = await readJsonBody(req); // null = empty/unreadable body
+      if (res.writableEnded) return; // connection already answered/gone
+      const expires = parsed && typeof parsed === 'object' ? parsed.expires : undefined;
+      if (expires === '') {
+        // Clear: the field is gone from the entry again — no 'expires: null'
+        // leftovers, the entry returns to exactly its no-expiry shape.
+        delete entry.expires;
+        saveStore(store, file); // on disk BEFORE we answer
+        return sendJson(res, 200, { expires: null });
+      }
+      if (typeof expires !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(expires)) {
+        return sendJson(res, 400, { error: EXPIRY_MESSAGE }); // nothing touched
+      }
+      const [year, month, day] = expires.split('-').map(Number);
+      const endOfDay = new Date(year, month - 1, day, 23, 59, 59, 999);
+      if (
+        endOfDay.getFullYear() !== year ||
+        endOfDay.getMonth() !== month - 1 ||
+        endOfDay.getDate() !== day
+      ) {
+        return sendJson(res, 400, { error: EXPIRY_MESSAGE }); // e.g. Feb 30 — nothing touched
+      }
+      entry.expires = endOfDay.toISOString();
+      saveStore(store, file); // on disk BEFORE we answer — a 200 means saved
+      return sendJson(res, 200, { expiry: short, expires: entry.expires });
+    } catch {
+      // e.g. saveStore failing (disk full, read-only data dir): 500 this
+      // request instead of crashing the process (see fail500)
+      fail500(res);
+    }
+  }
+
+  /**
+   * GET /api/info — what the Vue app asks once at startup to learn the base
+   * address for its QR codes. The Electron window lives on localhost, but a
+   * phone SCANNING the code needs an address IT can reach — the machine's
+   * home-network IP (lanIp above) with this server's REAL port, read from
+   * the live listener (server.address()) so it stays honest under any PORT.
+   * No LAN address at all → base: null, and the UI falls back to its own
+   * origin (QR still works for the user's own machine).
+   */
+  function handleInfo(res) {
+    const address = server.address(); // null only if never listened
+    const ip = lanIp();
+    const base = ip && address ? `http://${ip}:${address.port}` : null;
+    sendJson(res, 200, { base });
+  }
+
+  /**
    * GET/HEAD router — tried IN THIS ORDER, which is what lets one server
    * host both the app and the links:
    *   1. a real file in dist/          → serve it (the Vue app + its assets)
    *   2. a single-segment path in the store → redirect, or the 410 "gone"
-   *      page (deleted link), or the 404 page (never existed)
+   *      page (deleted link), or the 410 "expired" page (ticket 4: its
+   *      expiry instant has passed), or the 404 page (never existed)
    *   3. everything else               → 404
    */
   function handleGet(res, method, pathname) {
@@ -795,6 +962,16 @@ function createServer({ store, file = DATA_FILE }) {
         // HTTP status for "this existed and is permanently gone" — the
         // visitor NEVER reaches the deleted link's original page.
         return send(res, 410, 'text/html; charset=utf-8', gonePage(short));
+      }
+      if (entry && entry.expires && Date.now() > Date.parse(entry.expires)) {
+        // past its expiry date (ticket 4): answered like a deletion — 410,
+        // its own "this link has expired" page — because both mean "this
+        // existed here and is gone", and either way the visitor must NEVER
+        // reach the original. Date.parse reads the stored ISO instant; if a
+        // hand-edited store ever holds junk there, Date.parse gives NaN and
+        // the comparison is false — such a link keeps redirecting, which
+        // beats a crashed request.
+        return send(res, 410, 'text/html; charset=utf-8', expiredPage(short));
       }
       if (entry) {
         // THE REDIRECT — 302 means "go to this other address instead";
@@ -831,11 +1008,26 @@ function createServer({ store, file = DATA_FILE }) {
       // the "Copy commits one proposal" endpoint. The 405 allow list below
       // already covers POST, so nothing else needs to know about it.
       if (req.method === 'POST' && pathname === '/api/links') return handleSaveLink(req, res);
+      // The expiry route (ticket 4) is matched BEFORE handleGet too, same as
+      // the other /api/… routes: otherwise GET/POST on /api/links/<short>/…
+      // would fall into the redirect logic. Only the exact '/expiry' tail is
+      // ours; any other POST to /api/links/… still lands in the 405 below,
+      // unchanged.
+      if (
+        req.method === 'POST' &&
+        pathname.startsWith('/api/links/') &&
+        pathname.endsWith('/expiry')
+      ) {
+        return handleSetExpiry(req, res, pathname);
+      }
       // The two "manage your links" routes (ticket 3) MUST be matched before
       // handleGet: otherwise GET /api/links would fall into the redirect
       // logic, which would read 'links' as a short name. Same reason 'api'
       // itself is reserved: /api/… belongs to the server, never to a link.
       if (req.method === 'GET' && pathname === '/api/links') return handleListLinks(res);
+      // The QR base-URL probe (ticket 4) sits beside the list route for the
+      // same reason — /api/… never reaches the redirect logic.
+      if (req.method === 'GET' && pathname === '/api/info') return handleInfo(res);
       if (req.method === 'DELETE' && pathname.startsWith('/api/links/')) return handleDeleteLink(res, pathname);
       if (req.method === 'GET' || req.method === 'HEAD') return handleGet(res, req.method, pathname);
       // Any other verb (PUT…) — say which ones we do speak.

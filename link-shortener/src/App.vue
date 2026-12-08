@@ -22,19 +22,37 @@
 //     → 200 {"deleted": "<short>"} — the link stops redirecting; its visitors
 //       then get a server-made "this link is no longer active" page (410)
 //     → 404 {"error": "no such link"} — unknown or already deleted
-//   opening http://localhost:3000/<short> redirects to the long URL (302).
+//   POST /api/links/<short>/expiry  {"expires": "YYYY-MM-DD" | ""} (ticket 4)
+//     → 200 {"expiry": "<short>", "expires": "<ISO end-of-day>"} — set: entry
+//       and disk updated BEFORE the answer; the link still redirects all
+//       through the chosen day and stops once that day has passed
+//     → 200 {"expires": null} — cleared with "": the link is live forever again
+//     → 400 {"error": …} the server cannot use that date
+//     → 404 {"error": "no such link"} — unknown or already deleted
+//   GET /api/info   → 200 {"base": "http://<lan-ip>:<port>" | null} — the
+//     home-network address a phone can reach; the QR codes below encode it
+//   opening http://localhost:3000/<short> redirects to the long URL (302) —
+//   or answers a server-made "this link has expired" page (410) once an
+//   expiry date has passed.
 import { onMounted, reactive, ref } from 'vue';
+// Ticket 4: QR codes render IN THE BROWSER (user decision 2026-12-08) — this
+// tiny library turns text into an <img>-ready data URL. It is bundled by
+// Vite at build time; the server never generates images and stays
+// dependency-free.
+import QRCode from 'qrcode';
 
 // Must match INVALID_MESSAGE / TAKEN_MESSAGE / CUSTOM_NAME_MESSAGE /
-// NO_SUCH_LINK_MESSAGE in server.js exactly — these strings are part of the
-// acceptance criteria; change them together. The handlers normally show the
-// server's own message; these copies are the up-front guard against stale
-// text. (The server's 410 page wording — "this link is no longer active" —
-// lives only in server.js: the server renders that page itself.)
+// NO_SUCH_LINK_MESSAGE / EXPIRY_MESSAGE in server.js exactly — these strings
+// are part of the acceptance criteria; change them together. The handlers
+// normally show the server's own message; these copies are the up-front
+// guard against stale text. (The server's 410 page wordings — "this link is
+// no longer active" and "this link has expired" — live only in server.js:
+// the server renders those pages itself.)
 const INVALID_MESSAGE = "that doesn't look like a valid URL";
 const TAKEN_MESSAGE = 'that short name is already taken — please try another';
 const CUSTOM_NAME_MESSAGE = 'use 2-30 lowercase letters, numbers, or dashes for that name';
 const NO_SUCH_LINK_MESSAGE = 'no such link';
+const EXPIRY_MESSAGE = 'that does not look like a date — use YYYY-MM-DD, e.g. 2030-01-15';
 const GENERIC_ERROR = 'Something went wrong. Please try again.';
 
 const url = ref('');
@@ -51,6 +69,27 @@ const options = ref([]);
 const links = ref([]);
 // short name → 'Copied!' / 'Copy failed', cleared after 2s
 const copied = reactive({});
+// short name → the text of that row's date input: 'YYYY-MM-DD' or '' (the
+// two shapes the date control and the expiry route speak). loadLinks seeds
+// it from the server; the Set button reads it back when clicked.
+const expiryDraft = reactive({});
+// the row currently showing a QR code — {short, dataUrl} — or null for none
+const qr = ref(null);
+// the LAN base from GET /api/info, null until fetched (or when there is no
+// LAN address); showQr falls back to location.origin while it is null
+const lanBase = ref(null);
+
+/**
+ * Turn a stored expiry ISO into the value a <input type="date"> wants.
+ * The stored instant is the day's end in LOCAL time (server contract), so
+ * reading the LOCAL date parts gives back exactly the day the user picked —
+ * slicing the UTC string instead can land one day off in most timezones.
+ */
+function dayInputValue(iso) {
+  const d = new Date(iso);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
 
 // Refresh the "Your links" list from the server. A failed load (e.g. the
 // server is mid-restart) simply keeps the list we already show — the forms
@@ -60,20 +99,53 @@ async function loadLinks() {
     const res = await fetch('/api/links');
     const data = await res.json().catch(() => null);
     if (res.status === 200 && data && Array.isArray(data.links)) {
-      links.value = data.links.map((link) => ({
-        ...link,
-        full: location.origin + '/' + link.short,
-        // human-readable "made at", e.g. '12/7/2026, 3:33:44 PM'
-        when: new Date(link.created).toLocaleString(),
-      }));
+      links.value = data.links.map((link) => {
+        // seed the row's date input from the server's truth (see above),
+        // and work out the quiet expiry note the row shows
+        expiryDraft[link.short] = link.expires ? dayInputValue(link.expires) : '';
+        const past = link.expires ? Date.now() > Date.parse(link.expires) : false;
+        return {
+          ...link,
+          full: location.origin + '/' + link.short,
+          // human-readable "made at", e.g. '12/7/2026, 3:33:44 PM'
+          when: new Date(link.created).toLocaleString(),
+          // '' (no expiry) / 'expires Mar 5, 2030' / 'expired' — quiet text,
+          // the row itself still works exactly like before
+          expiryText: !link.expires
+            ? ''
+            : past
+              ? 'expired'
+              : 'expires ' + new Date(link.expires).toLocaleDateString(),
+        };
+      });
     }
   } catch {
     // server not reachable — keep the current list
   }
 }
 
+/**
+ * Fetch the LAN base for the QR codes once at startup (GET /api/info).
+ * A phone scanning a code must reach THIS machine over the home Wi-Fi, and
+ * localhost means "the phone itself" to a phone — so the code encodes the
+ * LAN address the server reports. No LAN, or the fetch fails? lanBase stays
+ * null and showQr falls back to this page's own origin.
+ */
+async function loadBase() {
+  try {
+    const res = await fetch('/api/info');
+    const data = await res.json().catch(() => null);
+    if (res.status === 200 && data && typeof data.base === 'string') {
+      lanBase.value = data.base;
+    }
+  } catch {
+    // server could not answer — the location.origin fallback covers it
+  }
+}
+
 // The app opens with the list already visible, not only after a create.
 onMounted(loadLinks);
+onMounted(loadBase);
 
 async function submit(event) {
   event.preventDefault();
@@ -210,6 +282,78 @@ async function removeLink(link) {
   await loadLinks();
 }
 
+// Set / Clear button on a "Your links" row (ticket 4 — the list is the ONE
+// place expiry is managed, never the Shorten form). `expires` is what to
+// send: the row's date value 'YYYY-MM-DD', or '' to clear. A past date
+// expires the link right away; the server stores the END of the chosen day,
+// so the link keeps working all through it.
+async function setExpiry(link, expires) {
+  // Stale-text lesson, same as removeLink(): restore this action's own
+  // exact message up front, hidden until a branch actually needs it.
+  error.value = EXPIRY_MESSAGE;
+  errorVisible.value = false;
+
+  let res;
+  try {
+    res = await fetch(
+      '/api/links/' + encodeURIComponent(link.short) + '/expiry',
+      {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ expires }),
+      },
+    );
+  } catch {
+    // network failure (server not reachable)
+    error.value = GENERIC_ERROR;
+    errorVisible.value = true;
+    return;
+  }
+
+  if (res.status === 404) {
+    // unknown or already deleted — the row was stale; just let the refresh
+    // tell the truth, like removeLink does.
+    await loadLinks();
+    return;
+  }
+  if (res.status === 200) {
+    errorVisible.value = false; // success hides any error still on screen
+    await loadLinks(); // the row re-reads its expiry (and date input) fresh
+    return;
+  }
+  if (res.status === 400) {
+    // The server owns the exact wording; fall back to the local copy if a
+    // response ever arrives without a usable message.
+    const data = await res.json().catch(() => null);
+    const fromServer = data && typeof data.error === 'string' ? data.error : '';
+    error.value = fromServer || EXPIRY_MESSAGE;
+    errorVisible.value = true;
+    return;
+  }
+  error.value = GENERIC_ERROR;
+  errorVisible.value = true;
+}
+
+// QR button on a "Your links" row (ticket 4). Renders the QR IN THE BROWSER
+// from the link's reachable address — the LAN base from GET /api/info so a
+// phone on the same Wi-Fi can open what it scans, falling back to this
+// page's own origin when the server reports no LAN address. Pressing the
+// button again on the SAME row hides the code.
+async function showQr(link) {
+  if (qr.value && qr.value.short === link.short) {
+    qr.value = null; // toggle: same row again = hide
+    return;
+  }
+  const target = (lanBase.value ?? location.origin) + '/' + link.short;
+  try {
+    qr.value = { short: link.short, dataUrl: await QRCode.toDataURL(target) };
+  } catch {
+    // the library failed for some odd reason — show no code rather than a
+    // broken image; the link itself is unaffected
+    qr.value = null;
+  }
+}
+
 // The Copy button IS the commitment: clicking it saves this proposal via
 // POST /api/links and only then copies. Saving comes first on purpose — the
 // link is stored even if the clipboard itself fails ("Copy failed" feedback
@@ -342,12 +486,15 @@ function fallbackCopy(text) {
       </ul>
     </section>
 
-    <!-- ticket 3: every live link, read from GET /api/links, newest first -->
+    <!-- ticket 3: every live link, read from GET /api/links, newest first;
+         ticket 4 adds the per-row expiry controls and the QR button -->
     <section class="your-links">
       <h2>Your links</h2>
       <p class="hint">
         Every link this app has made, newest first. Deleting one stops its
         short URL — visitors who open it later see it is no longer active.
+        A date stops the link at the end of that day instead, and QR shows a
+        code a phone on the same Wi-Fi can scan.
       </p>
       <p v-if="!links.length" class="hint">Nothing here yet — shorten a URL above.</p>
       <ul class="links">
@@ -355,10 +502,23 @@ function fallbackCopy(text) {
           <div class="link-row">
             <a :href="'/' + link.short">{{ link.full }}</a>
             <span class="kind">{{ link.kind }}</span>
+            <button type="button" class="qr" @click="showQr(link)">QR</button>
             <button type="button" class="delete" @click="removeLink(link)">Delete</button>
           </div>
           <p class="target" :title="link.longUrl">{{ link.longUrl }}</p>
           <p class="when">made {{ link.when }}</p>
+          <!-- expiry lives on the ROW only (user decision 2026-12-08): set a
+               day — it works all through that day — or clear it again -->
+          <div class="expiry-row">
+            <input type="date" v-model="expiryDraft[link.short]">
+            <button type="button" class="expiry"
+                    @click="setExpiry(link, expiryDraft[link.short] || '')">Set</button>
+            <button type="button" class="expiry" @click="setExpiry(link, '')">Clear</button>
+            <span v-if="link.expiryText" class="expiry-state">{{ link.expiryText }}</span>
+          </div>
+          <img v-if="qr && qr.short === link.short"
+               class="qr-code" :src="qr.dataUrl"
+               :alt="'QR code for ' + link.short">
         </li>
       </ul>
     </section>
@@ -394,4 +554,13 @@ section { margin-top: 1.5rem; }
 .links .when { margin: .15rem 0 0; color: #888; font-size: .8rem; }
 button.delete { background: #b91c1c; }
 button.delete:hover { background: #991b1b; }
+/* ticket 4 row extras: quiet expiry controls under the link + a QR button */
+.expiry-row { display: flex; align-items: center; gap: .5rem; margin-top: .45rem; flex-wrap: wrap; }
+.expiry-row input[type="date"] { padding: .3rem .5rem; font-size: .85rem; border: 1px solid #ccc; border-radius: .4rem; background: #fff; color: #222; }
+button.qr { background: #0d9488; }
+button.qr:hover { background: #0f766e; }
+button.expiry { padding: .3rem .7rem; font-size: .85rem; background: #475569; }
+button.expiry:hover { background: #334155; }
+.expiry-state { color: #888; font-size: .8rem; }
+.qr-code { display: block; margin-top: .5rem; width: 9rem; height: 9rem; padding: .35rem; background: #fff; border: 1px solid #e5e5e5; border-radius: .5rem; }
 </style>

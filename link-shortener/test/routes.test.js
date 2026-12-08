@@ -744,3 +744,247 @@ test('custom shorten still saves immediately, and Copy on it answers idempotent 
   assert.deepEqual(copy.body, { saved: { short: 'myproject', kind: 'custom' } });
   assert.deepEqual(fs.readFileSync(TEMP_FILE), diskBefore, 'disk file must be byte-identical');
 });
+
+// ---------------------------------------------------------------------------
+// Ticket 4 ("timebox & go paper"): POST /api/links/<short>/expiry + GET
+// /api/info. One test per I/O matrix row.
+// ---------------------------------------------------------------------------
+
+const EXPIRY_MESSAGE = 'that does not look like a date — use YYYY-MM-DD, e.g. 2030-01-15';
+
+/** POST /api/links/<short>/expiry — set ('YYYY-MM-DD') or clear ('') expiry. */
+async function setExpiry(base, short, expires) {
+  const res = await fetch(`${base}/api/links/${encodeURIComponent(short)}/expiry`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ expires }),
+  });
+  const body = await res.json().catch(() => null);
+  return { status: res.status, body };
+}
+
+/** POST to a RAW path (not name-encoded) — for the expiry path guards. */
+async function postRaw(base, pathname) {
+  const res = await fetch(`${base}${pathname}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ expires: '2030-01-15' }),
+  });
+  const body = await res.json().catch(() => null);
+  return { status: res.status, body };
+}
+
+test('POST expiry with a future date answers end-of-day ISO, persists, is listed, link still 302s', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const longUrl = 'https://example.com/timed';
+  await shorten(base, longUrl, 'timed');
+
+  const { status, body } = await setExpiry(base, 'timed', '2030-01-15');
+  assert.equal(status, 200);
+  // THE CONTRACT: the chosen day works ALL THROUGH — stored instant is that
+  // day's 23:59:59.999 in the machine's LOCAL time, in ISO form. Same TZ on
+  // both sides of this assert, so the expected value is computed the same way.
+  const endOfDay = new Date(2030, 0, 15, 23, 59, 59, 999).toISOString();
+  assert.deepEqual(body, { expiry: 'timed', expires: endOfDay });
+
+  // entry AND disk updated before the answer
+  assert.equal(store.timed.expires, endOfDay);
+  const onDisk = JSON.parse(fs.readFileSync(TEMP_FILE, 'utf8'));
+  assert.equal(onDisk.timed.expires, endOfDay);
+
+  // the list carries expires…
+  const list = await listLinks(base);
+  assert.equal(list.body.links[0].short, 'timed');
+  assert.equal(list.body.links[0].expires, endOfDay);
+
+  // …and a FUTURE-expiry link still redirects exactly like before
+  const res = await fetch(`${base}/timed`, { redirect: 'manual' });
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('location'), longUrl);
+  await res.body.cancel();
+});
+
+test('POST expiry "" clears the date: 200 null, field gone from entry and list, link lives again', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const longUrl = 'https://example.com/cyclical';
+  await shorten(base, longUrl, 'cyclical');
+  // expire it (past date = expired right away), then bring it back
+  assert.equal((await setExpiry(base, 'cyclical', '2000-01-01')).status, 200);
+  const expired = await fetch(`${base}/cyclical`, { redirect: 'manual' });
+  assert.equal(expired.status, 410);
+  await expired.body.cancel();
+
+  const { status, body } = await setExpiry(base, 'cyclical', '');
+  assert.equal(status, 200);
+  assert.deepEqual(body, { expires: null });
+
+  // the field is GONE — not 'expires: null' left behind — in store AND on
+  // disk, and the list row is back to its exact story-3 shape
+  assert.ok(!('expires' in store.cyclical), 'expires must be deleted from the entry');
+  const onDisk = JSON.parse(fs.readFileSync(TEMP_FILE, 'utf8'));
+  assert.ok(!('expires' in onDisk.cyclical), 'expires must be gone from disk');
+  const list = await listLinks(base);
+  assert.deepEqual(Object.keys(list.body.links[0]).sort(), ['created', 'kind', 'longUrl', 'short']);
+
+  // the link redirects again — set/clear is fully reversible, and setting
+  // a NEW date afterwards works too (round trip)
+  const res = await fetch(`${base}/cyclical`, { redirect: 'manual' });
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('location'), longUrl);
+  await res.body.cancel();
+  const again = await setExpiry(base, 'cyclical', '2031-06-01');
+  assert.equal(again.status, 200);
+  assert.equal(store.cyclical.expires, new Date(2031, 5, 1, 23, 59, 59, 999).toISOString());
+});
+
+test('GET a short whose expiry has passed answers 410 "this link has expired", never the original', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const keepUrl = 'https://example.com/keep-me';
+  await shorten(base, keepUrl, 'keeper');
+  const hiddenUrl = 'https://example.com/must-stay-hidden';
+  await shorten(base, hiddenUrl, 'past');
+  // setting a PAST date is accepted (200 — "expires it immediately")…
+  assert.equal((await setExpiry(base, 'past', '2000-01-01')).status, 200);
+
+  const res = await fetch(`${base}/past`, { redirect: 'manual' });
+  assert.equal(res.status, 410);
+  assert.equal(res.headers.get('location'), null, 'an expired link must never redirect');
+  const html = await res.text();
+  assert.match(html, /this link has expired/); // exact epic C2 wording
+  assert.ok(!html.includes(hiddenUrl), 'the original URL must never appear');
+
+  // other links survive untouched: same 302 with the exact Location
+  const other = await fetch(`${base}/keeper`, { redirect: 'manual' });
+  assert.equal(other.status, 302);
+  assert.equal(other.headers.get('location'), keepUrl);
+  await other.body.cancel();
+
+  // a never-existed name keeps its unchanged 404 answer
+  const missing = await fetch(`${base}/never-existed`, { redirect: 'manual' });
+  assert.equal(missing.status, 404);
+  assert.match(await missing.text(), /no such link/);
+});
+
+test('POST expiry on a never-existed name 404s with "no such link" and changes nothing', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  await shorten(base, 'https://example.com/seed', 'seed');
+  const storeSnapshot = JSON.parse(JSON.stringify(store));
+  const diskBefore = fs.readFileSync(TEMP_FILE);
+
+  const { status, body } = await setExpiry(base, 'nope', '2030-01-15');
+  assert.equal(status, 404);
+  assert.deepEqual(body, { error: NO_SUCH_LINK_MESSAGE });
+  assert.deepEqual(store, storeSnapshot);
+  assert.deepEqual(fs.readFileSync(TEMP_FILE), diskBefore, 'disk file must be byte-identical');
+});
+
+test('POST expiry on a deleted link 404s — the tombstone stub is not a live link', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  await shorten(base, 'https://example.com/x', 'retired');
+  assert.equal((await deleteLink(base, 'retired')).status, 200);
+  const storeSnapshot = JSON.parse(JSON.stringify(store));
+  const diskBefore = fs.readFileSync(TEMP_FILE);
+
+  const { status, body } = await setExpiry(base, 'retired', '2030-01-15');
+  assert.equal(status, 404);
+  assert.deepEqual(body, { error: NO_SUCH_LINK_MESSAGE });
+  assert.deepEqual(store, storeSnapshot);
+  assert.deepEqual(fs.readFileSync(TEMP_FILE), diskBefore, 'disk file must be byte-identical');
+});
+
+test('POST expiry with a malformed date 400s with the exact message — entry and disk byte-identical', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  await shorten(base, 'https://example.com/dated', 'dated');
+  // an existing expiry to protect: a refused set must not even overwrite it
+  assert.equal((await setExpiry(base, 'dated', '2030-01-15')).status, 200);
+  const storeSnapshot = JSON.parse(JSON.stringify(store));
+  const diskBefore = fs.readFileSync(TEMP_FILE);
+
+  for (const bad of ['tomorrow', '2030-1-5', '2030-02-30', '0000-00-00', 20300115, true, ['2030-01-15']]) {
+    const { status, body } = await setExpiry(base, 'dated', bad);
+    assert.equal(status, 400, `expected 400 for ${JSON.stringify(bad)}`);
+    assert.equal(body.error, EXPIRY_MESSAGE);
+  }
+
+  // missing field, empty object, and malformed JSON all count as "no usable
+  // date" — the same rule the other POST handlers follow
+  for (const raw of ['{}', 'not json at all', '']) {
+    const res = await fetch(`${base}/api/links/dated/expiry`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: raw,
+    });
+    assert.equal(res.status, 400, `expected 400 for body ${JSON.stringify(raw)}`);
+    assert.equal((await res.json()).error, EXPIRY_MESSAGE);
+  }
+
+  assert.deepEqual(store, storeSnapshot, 'the store must be untouched');
+  assert.deepEqual(fs.readFileSync(TEMP_FILE), diskBefore, 'disk file must be byte-identical');
+
+  // and the link is unchanged: still redirects with its earlier expiry intact
+  const res = await fetch(`${base}/dated`, { redirect: 'manual' });
+  assert.equal(res.status, 302);
+  await res.body.cancel();
+});
+
+test('expiry path guards: nested paths, empty and inherited names 404 and touch nothing', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  await shorten(base, 'https://example.com/seed', 'seed');
+  const storeSnapshot = JSON.parse(JSON.stringify(store));
+  const diskBefore = fs.readFileSync(TEMP_FILE);
+
+  // '/a/b/expiry' → name 'a/b' is not a single segment; '/constructor/expiry'
+  // must not "find" the INHERITED property (story 2 lesson, hasOwn guard);
+  // '//expiry' → empty name. All answer like unknown.
+  for (const pathname of ['/api/links/a/b/expiry', '/api/links/constructor/expiry', '/api/links//expiry']) {
+    const { status, body } = await postRaw(base, pathname);
+    assert.equal(status, 404, `expected 404 for ${pathname}`);
+    assert.deepEqual(body, { error: NO_SUCH_LINK_MESSAGE });
+  }
+  assert.deepEqual(store, storeSnapshot);
+  assert.deepEqual(fs.readFileSync(TEMP_FILE), diskBefore, 'disk file must be byte-identical');
+});
+
+test('GET /api/info answers 200 with the LAN base URL on the live port, or null base', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const res = await fetch(`${base}/api/info`);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.deepEqual(Object.keys(body), ['base']);
+  if (body.base === null) {
+    // machine without a non-internal IPv4 (offline/odd VM) — the honest
+    // null; the UI then falls back to location.origin
+  } else {
+    // shape: http://<dotted IPv4>:<port> — and NOT localhost: the whole
+    // point is an address a phone on the same Wi-Fi can reach
+    assert.match(body.base, /^http:\/\/\d{1,3}(\.\d{1,3}){3}:\d+$/);
+    assert.notEqual(new URL(body.base).hostname, '127.0.0.1');
+    // the REAL live port — this server listens on an ephemeral one, proving
+    // the value tracks any PORT rather than a hardcoded 3000
+    assert.equal(Number(new URL(body.base).port), server.address().port);
+  }
+});
