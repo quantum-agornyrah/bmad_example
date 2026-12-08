@@ -361,9 +361,10 @@ const NO_SUCH_LINK_MESSAGE = 'no such link';
 const GONE_MESSAGE = 'this link is no longer active';
 // Ticket 4 ("timebox & go paper") wording: the exact PRD sentence the
 // visitor of an EXPIRED link sees (like GONE_MESSAGE it is acceptance-
-// criteria text and lives only in this page), the JSON error for a date the
-// server cannot use, and the LAN base the QR codes are built from. The Vue
-// UI mirrors EXPIRY_MESSAGE — change them together.
+// criteria text and lives only in this page) and the JSON error answer for
+// a date the server cannot use. The Vue UI mirrors EXPIRY_MESSAGE — change
+// them together. (The QR base URL has no constant here: handleInfo computes
+// it per request from lanIp() plus the live port.)
 const EXPIRED_MESSAGE = 'this link has expired';
 const EXPIRY_MESSAGE = 'that does not look like a date — use YYYY-MM-DD, e.g. 2030-01-15';
 
@@ -878,19 +879,28 @@ function createServer({ store, file = DATA_FILE }) {
    */
   async function handleSetExpiry(req, res, pathname) {
     try {
+      // Read the body BEFORE answering anything, exactly like the sibling
+      // POST handlers: ending a response over an unconsumed request body
+      // makes Node cut the keep-alive connection, so we always drain it
+      // first — even a request that ends up as a 404.
+      const parsed = await readJsonBody(req); // null = empty/unreadable body
+      if (res.writableEnded) return; // connection already answered/gone
       // The name is what sits BETWEEN '/api/links/' and the '/expiry' tail:
       // '/api/links/myproject/expiry' → 'myproject'.
       const short = pathname.slice('/api/links/'.length, -'/expiry'.length);
       // Same guards as DELETE, same reasons: single-segment only, and
       // Object.hasOwn so '/api/links/constructor/expiry' cannot "find" an
-      // inherited property; tombstones are not live links.
+      // inherited property; tombstones are not live links. And the same
+      // value guard the other store lookups use (see handleShorten): a
+      // hand-edited data file can hold a null — or even a plain string —
+      // where an entry should be, and writing .expires onto a string
+      // silently goes NOWHERE, so a 200 on such junk would lie. Any entry
+      // that is not a real object counts as "no link here" and 404s.
       const entry =
         short && !short.includes('/') && Object.hasOwn(store, short) ? store[short] : null;
-      if (!entry || entry.deleted === true) {
+      if (!entry || typeof entry !== 'object' || entry.deleted === true) {
         return sendJson(res, 404, { error: NO_SUCH_LINK_MESSAGE }); // nothing touched
       }
-      const parsed = await readJsonBody(req); // null = empty/unreadable body
-      if (res.writableEnded) return; // connection already answered/gone
       const expires = parsed && typeof parsed === 'object' ? parsed.expires : undefined;
       if (expires === '') {
         // Clear: the field is gone from the entry again — no 'expires: null'

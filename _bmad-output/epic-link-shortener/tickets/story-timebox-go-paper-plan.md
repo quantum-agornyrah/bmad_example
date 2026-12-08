@@ -8,9 +8,9 @@ baseline_revision: '5dd246c1982487d604ab40fc100fbbdaf4647e88'
 route: full
 route_source: auto
 risk: low
-review: ''
-review_source: ''
-lenses_ran: []
+review: 'quick'
+review_source: pinned
+lenses_ran: [quick]
 review_loop_iteration: 0
 context: [AGENTS.md]
 ---
@@ -58,7 +58,7 @@ context: [AGENTS.md]
 
 ## Code Map
 
-- `link-shortener/server.js` — the change point. Near `GONE_MESSAGE` (l.347) add `EXPIRED_MESSAGE = 'this link has expired'` and `EXPIRY_MESSAGE = 'that does not look like a date — use YYYY-MM-DD, e.g. 2030-01-15'` (exact, lockstep with the UI); model a new `expiredPage(short)` on `gonePage` (l.411, same escape + styles). `handleGet` (l.782): between the tombstone branch and the redirect, `entry && entry.expires && Date.now() > Date.parse(entry.expires)` → 410 `expiredPage`. New `handleSetExpiry(req, res, pathname)`: slice `/api/links/` … `/expiry`, single-segment + `Object.hasOwn` + live-entry guard → 404 `NO_SUCH_LINK_MESSAGE`; `readJsonBody` then `expires` must be `''` (clear: `delete entry.expires`) or `YYYY-MM-DD` matching a strict regex AND a real date (`new Date(y, m-1, d, 23, 59, 59, 999)` valid parts check) → local end-of-day ISO stored in `entry.expires`, else 400; `saveStore` before 200 `{expiry, expires}`. `handleListLinks` (l.738): include `expires: store[short].expires ?? null`. New `handleInfo`: `{base}` from `os.networkInterfaces()` first non-internal IPv4 (helper `lanIp()`, plain-language comment) + `server.address().port`; null when none. Router (l.818): `POST` branch for the expiry route beside the existing `/api/links` line (before `handleGet`); `GET /api/info` beside `GET /api/links`; 405 allow list unchanged (POST/GET covered). Store-shape comment (l.286) gains the optional `expires` + note. `require('os')` joins the imports.
+- `link-shortener/server.js` — the change point. Near `GONE_MESSAGE` (l.347) add `EXPIRED_MESSAGE = 'this link has expired'` and `EXPIRY_MESSAGE = 'that does not look like a date — use YYYY-MM-DD, e.g. 2030-01-15'` (exact, lockstep with the UI); model a new `expiredPage(short)` on `gonePage` (l.411, same escape + styles). `handleGet` (l.782): between the tombstone branch and the redirect, `entry && entry.expires && Date.now() > Date.parse(entry.expires)` → 410 `expiredPage`. New `handleSetExpiry(req, res, pathname)`: slice `/api/links/` … `/expiry`, single-segment + `Object.hasOwn` + live-entry guard → 404 `NO_SUCH_LINK_MESSAGE`; `readJsonBody` then `expires` must be `''` (clear: `delete entry.expires`) or `YYYY-MM-DD` matching a strict regex AND a real date (`new Date(y, m-1, d, 23, 59, 59, 999)` valid parts check) → local end-of-day ISO stored in `entry.expires`, else 400; `saveStore` before 200 `{expiry, expires}`. `handleListLinks` (l.738): include `expires` only on rows that have one (conditional spread) — rows without expiry keep story 3's exact key set, which frozen tests pin. New `handleInfo`: `{base}` from `os.networkInterfaces()` first non-internal IPv4 (helper `lanIp()`, plain-language comment) + `server.address().port`; null when none. Router (l.818): `POST` branch for the expiry route beside the existing `/api/links` line (before `handleGet`); `GET /api/info` beside `GET /api/links`; 405 allow list unchanged (POST/GET covered). Store-shape comment (l.286) gains the optional `expires` + note. `require('os')` joins the imports.
 - `link-shortener/src/App.vue` — header contract comment += expiry + info routes. `loadLinks` maps `expires` (show `expires <toLocaleDateString>` / `expired` when past). Per row: `<input type="date">` + Set/Clear buttons → `setExpiry(link)` posting the expiry route (stale-text lesson pattern as `removeLink`; 404 → just `loadLinks()`). QR: `import QRCode from 'qrcode'`; on mount fetch `/api/info` once into `base`; `showQr(link)` renders `QRCode.toDataURL((base ?? location.origin) + '/' + link.short)` inline under the row (toggle same row hides). New server strings mirrored (lockstep).
 - `link-shortener/package.json` — add the `qrcode` library to `dependencies`; npm install + lockfile.
 - `link-shortener/test/routes.test.js` — matrix tests below; the 44 existing tests must stay UNCHANGED.
@@ -85,7 +85,20 @@ context: [AGENTS.md]
 
 ## Plan Change Log
 
+- Triggered by quick-lens finding (pass 1): Code Map said `expires: store[short].expires ?? null` in `handleListLinks`, but that literal form breaks two frozen tests (exact list-row key set, routes.test.js l.408/412) that the frozen block itself pins as UNCHANGED — the plan contradicted itself. Amended: Code Map now specifies conditional inclusion (rows without expiry keep story 3's exact shape). KEEP: the shipped spread form in `handleListLinks`, its comment, and the round-trip tests — the deviation was the correct reading; only the plan text was wrong. Code re-derived from the corrected plan would be identical, so implementation stands (no revert).
+
 ## Review Triage Log
+
+- Verdicts: high 0 · medium 0 · low 6 · false 0 · maybe-false 0 + 2 plan-doc findings (quick lens, pass 1)
+- low | patch | `App.vue` header contract — the `GET /api/links` line still documents rows as `{short, longUrl, created, kind}` while the server now sometimes emits `expires` and `loadLinks` reads it; violates the frozen lockstep rule. Action: update the row shape comment.
+- plan-doc | patch (plan text) | `plan Code Map` vs `server.js handleListLinks` — plan's `?? null` form contradicted the frozen "44 tests UNCHANGED" constraint (exact-key-set tests); shipped code is the correct reading. Action: Code Map corrected + Plan Change Log entry added; code kept (KEEP noted there).
+- low | rejected | `App.vue loadLinks` reseeds every row's date draft from the server — a typed-but-uncommitted date on row A is discarded by an unrelated refresh (copy, delete elsewhere). Real, but the loss is re-picking a date, and the fix is dirty-state tracking — new complexity beyond a direct correction; "rows reflect server truth" is a defensible steady state.
+- low | patch | `App.vue expiryDraft` — keys of deleted rows linger forever (no cleanup, unlike the `copied` reactive's explicit delete). Cosmetic scale, but the fix is a direct cleanup loop in `loadLinks`. Action: prune.
+- low | patch | `server.js handleSetExpiry` — the name-guard 404s return before `readJsonBody`, unlike both sibling POST handlers; Node closes the keep-alive socket when a response ends over an unconsumed body (response itself is delivered). Rare path, but the fix is a plain reorder back to the established handler shape. Action: read the body first, then guard.
+- low | patch | `server.js handleSetExpiry` entry guard — `!entry` catches `null` but not a truthy non-object entry from a hand-edited `links.json`; `.expires =` on a string silently no-ops (200 lies) and on an array persists `[]`. The S-3 review made value-guarding store lookups this file's documented invariant; new code eroded it. Action: add the `store[short] &&` guard like `handleShorten`'s.
+- deferred (pre-existing) | `handleDeleteLink` shares the non-object-entry hole (`!entry` passes `"junk"`, tombstone assignment no-ops) — predates this change, hand-edit-only reach; recorded in deferred-work.md.
+- low | patch | `server.js` l.362 comment — claims the ticket-4 block holds "the LAN base the QR codes are built from"; no such constant exists (the base is computed per request). Misdescribes its code in a file where plain-language comments are the contract. Action: correct the comment.
+- rejected | plan-claim finding (routes.test.js has no "QR render" row test). The plan's own Verification scoped QR rendering to browser inspection; no code defect exists, and the checkbox's "matrix rows" are the testable ones. Rule: plan-file findings without a code defect are rejected.
 
 ## Design Notes
 

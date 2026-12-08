@@ -16,8 +16,10 @@
 //       SAME url answers 200 again without touching anything (idempotent)
 //     → 400 {"error": …} malformed name / unknown kind / invalid url
 //     → 409 {"error": …} that name went live (another window?) with another url
-//   GET /api/links     → 200 {"links": [{short, longUrl, created, kind}…]}
-//                        every LIVE link, newest first (the "Your links" list)
+//   GET /api/links     → 200 {"links": [{short, longUrl, created, kind,
+//                        expires?}…]} — every LIVE link, newest first (the
+//                        "Your links" list); `expires` (ISO) rides along
+//                        only on rows whose expiry is set
 //   DELETE /api/links/<short>
 //     → 200 {"deleted": "<short>"} — the link stops redirecting; its visitors
 //       then get a server-made "this link is no longer active" page (410)
@@ -118,6 +120,13 @@ async function loadLinks() {
               : 'expires ' + new Date(link.expires).toLocaleDateString(),
         };
       });
+      // prune the date inputs of rows that left the list (deleted links) —
+      // a per-short reactive must not keep keys of links that are gone,
+      // same upkeep as `copied` does for its entries
+      const liveShorts = new Set(data.links.map((link) => link.short));
+      for (const short of Object.keys(expiryDraft)) {
+        if (!liveShorts.has(short)) delete expiryDraft[short];
+      }
     }
   } catch {
     // server not reachable — keep the current list
