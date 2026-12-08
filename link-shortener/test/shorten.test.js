@@ -214,3 +214,29 @@ test('duplicate long URLs are allowed: a fresh batch of 3 options', () => {
     assert.ok(!firstShorts.has(o.short), 'second batch must not reuse first batch names');
   }
 });
+
+test('every generated proposal is committable: the reserved "api" is never offered', () => {
+  // The Copy click commits a proposal through POST /api/links, which runs
+  // validateCustomName — a proposal it rejects (retro finding 2026-12-08:
+  // https://api.com/ could yield the proposal "api") is an offer that can
+  // NEVER be saved. So generation must dodge the reservation itself.
+  const rngs = [() => 0, () => 0.1, () => 0.25, () => 0.49, () => 0.5, () => 0.7];
+  for (const url of ['https://api.com/', 'https://api.com/v2/docs', 'https://example.com/a/very/long/path']) {
+    for (const rng of rngs) {
+      const options = generateOptions(url, new Set(), rng);
+      assert.equal(options.length, 3);
+      for (const o of options) {
+        assert.notEqual(o.short, 'api');
+        // stronger, general rule: every proposal survives the SAME validator
+        // the Copy click will send it through
+        assert.ok(validateCustomName(o.short), `proposal "${o.short}" must be savable`);
+      }
+    }
+  }
+  // and under real randomness the property must never break either
+  for (let i = 0; i < 300; i++) {
+    for (const o of generateOptions('https://api.com/', new Set())) {
+      assert.ok(validateCustomName(o.short), `proposal "${o.short}" must be savable`);
+    }
+  }
+});

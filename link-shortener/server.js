@@ -58,6 +58,7 @@ const SLUG_MAX = 30; // readable slugs are clamped to this many characters
 // Hostname labels / path words we never want inside a slug — a slug like
 // "www-com-example" or ending in "html" would be noise, not a hint.
 const STOPLIST = new Set(['www', 'com', 'org', 'net', 'io', 'co', 'html', 'index']);
+const RESERVED_NAME = 'api'; // /api/… is the server's own namespace — never a link name
 
 /**
  * Validate user input as a shareable URL.
@@ -101,7 +102,7 @@ function validateCustomName(input) {
   // ^[a-z0-9] start letter/digit; {0,28} allows dashes INSIDE only; the final
   // [a-z0-9] ends on a letter/digit → 2-30 total, no leading/trailing dash
   if (!/^[a-z0-9][a-z0-9-]{0,28}[a-z0-9]$/.test(name)) return null;
-  if (name === 'api') return null; // reserved — /api/… belongs to the server
+  if (name === RESERVED_NAME) return null; // reserved — /api/… belongs to the server
   return name;
 }
 
@@ -245,6 +246,12 @@ function generateOptions(longUrl, existing = new Set(), rng = Math.random) {
   if (!url) return null; // invalid input: no options at all
 
   const used = new Set(existing); // copy — we add each pick as we go
+  // 'api' is the server's own namespace (see validateCustomName): since the
+  // Copy click commits every proposal through that validator, offering it
+  // here would hand out a proposal that can never be saved. Marking it used
+  // makes the collision logic below dodge it — a URL like https://api.com/
+  // gets a suffixed slug or a code instead.
+  used.add(RESERVED_NAME);
   const words = deriveWords(url);
   // The 50/50 coin flip: first rng() decides the pattern.
   const pattern = rng() < 0.5 ? ['slug', 'slug', 'code'] : ['code', 'slug', 'code'];
@@ -586,6 +593,24 @@ function shortNameFromPath(pathname) {
   const name = pathname.slice(1); // drop the leading '/'
   if (!name || name.includes('/')) return null;
   return name;
+}
+
+/**
+ * Make a stored URL safe for the 'location' response header. HTTP header
+ * values can only carry latin-1 bytes (code points up to 255): a URL with
+ * wider characters — a Japanese path, an emoji, an accented filename —
+ * makes res.writeHead THROW, which would turn the redirect into a 500 on
+ * EVERY visit. So: names that already fit (every plain-ASCII URL — the
+ * overwhelming everyday case) pass through byte-for-byte untouched; wider
+ * ones get percent-encoded (https://example.com/日本語 →
+ * https://example.com/%E6%97%A5%E6%9C%AC%E8%AA%9E), which browsers follow
+ * to exactly the same page. encodeURI leaves an already-encoded % alone,
+ * so double-encoding can never happen.
+ */
+function locationHeader(rawUrl) {
+  // \xFF = 255, the last latin-1 byte. If any character sits above it…
+  if (/^[\x00-\xFF]*$/.test(rawUrl)) return rawUrl; // fits — untouched
+  return encodeURI(rawUrl); // too wide — percent-encode the wide characters
 }
 
 /**
@@ -987,7 +1012,8 @@ function createServer({ store, file = DATA_FILE }) {
         // THE REDIRECT — 302 means "go to this other address instead";
         // browsers follow it automatically, so the visitor lands on the
         // original page and types nothing. This one line IS the product.
-        res.writeHead(302, { location: entry.longUrl });
+        // locationHeader keeps the address header-safe (see its comment).
+        res.writeHead(302, { location: locationHeader(entry.longUrl) });
         res.end();
         return;
       }
