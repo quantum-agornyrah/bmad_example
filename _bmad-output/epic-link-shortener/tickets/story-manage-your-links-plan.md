@@ -3,7 +3,7 @@ title: 'Manage your links'
 type: feature
 ticket: 3
 created: '2026-12-07'
-status: built
+status: done
 baseline_revision: '7e9f8c917e04527a4dccaaed154b067e1dead0fb'
 route: full
 route_source: pinned
