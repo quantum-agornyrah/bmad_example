@@ -547,60 +547,61 @@ function fallbackCopy(text) {
 
 <style>
 /* ---------------------------------------------------------------------------
-   THE DESIGN — "dark dev tool": the quiet-tool system (chosen with the UX
-   designer 2026-12-08) flipped to night mode the same day at the user's ask.
-   The BONES are the ones built in the structural pass — header, panels,
-   recessed rows, glow. What changed is the LIGHT: a deep-navy canvas where
-   panels sit forward as lighter stone, hairlines instead of shadows, and one
-   glowing indigo accent. Rules that carry over:
-   - ONE voice per screen: the indigo "Shorten" button is the only glow.
-     Ghost buttons for helpers, Delete just whispers red.
-   - The short links ARE the product → monospace chips, and at night they
-     glow faintly on hover.
-   - QR code stays WHITE on purpose: scanners read dark-on-light; a themed
-     QR is a broken QR.
-   - All colors are variables up top — the whole light theme is one git
-     commit away (see history at 051e4f9 / ee242b7).
+   THE DESIGN — "night desk". Third theme the same day, and the lesson is the
+   point: the user looked at the dark indigo version (radial glow, glowing
+   buttons, gradient brand mark) and said "too dark and AI generated" — and
+   was RIGHT. That recipe — pure-black canvas + indigo accent + glows — is
+   the fingerprint of every AI-made UI. This theme removes the fingerprint:
+   - WARM graphite, not void-black: like a code editor at night, not a
+     gaming site. Warm grays read "made by a person"; blue-blacks read slop.
+   - ZERO gradients, ZERO glows, ZERO text-shadows. Flat surfaces, honest
+     hairlines. Depth comes from lightness steps, not from lights.
+   - ONE accent: warm amber — the color of real terminals. Used for the
+     primary button, links, and the mark. Nothing else gets color.
+   - Quiet details stay: monospace link chips, ghost helper buttons, Delete
+     whispers red, one designed empty state, the honest footer.
+   - QR code stays WHITE on purpose: scanners read dark-on-light.
+   - All colors are variables — every theme ever rejected is in git, and
+     the whole personality of the app lives in the twelve lines below.
    --------------------------------------------------------------------------- */
 :root {
-  --canvas: #0b0f1a;   /* deep navy-black page                               */
-  --surface: #151c2c;  /* panels: lighter stone sitting forward              */
-  --well: #0d1322;     /* recessed fills: rows inside panels, inputs         */
-  --wash: #1b2438;     /* hover fills                                        */
-  --border: #232c42;   /* night hairlines                                    */
-  --border-strong: #33405e;
-  --ink: #eceefb;      /* headings and button glyphs                         */
-  --body: #c3cad9;     /* ordinary text                                      */
-  --muted: #8a93a8;    /* hints and detail lines                             */
-  --faint: #5b6478;    /* timestamps, placeholders                           */
-  --accent: #6d7cff;   /* the one glow: primary button, brand, focus         */
-  --accent-text: #a5b0ff; /* lighter twin for link text — reads on navy      */
-  --accent-ring: rgb(109 124 255 / .3);
-  --danger: #f87171;
-  --danger-wash: rgb(248 113 113 / .12);
-  --danger-border: rgb(248 113 113 / .4);
-  --ok: #34d399;       /* the "Copied!" confirmation glow                    */
+  --canvas: #24272e;   /* warm graphite page — dark, but never black        */
+  --surface: #2b2f37;  /* panels: one step lighter, like a desk tray         */
+  --well: #1e2127;     /* recessed fills: rows inside panels, inputs         */
+  --wash: #343943;     /* hover fills                                        */
+  --border: #3a3f4a;   /* honest hairlines — the only decoration             */
+  --border-strong: #4a505d;
+  --ink: #ecebe8;      /* headings: slightly WARM white, never pure #fff     */
+  --body: #cbc9c5;
+  --muted: #9d9a95;
+  --faint: #75736e;
+  --accent: #de9f3f;   /* the amber terminal glow — the one color in the app */
+  --accent-text: #e6b566; /* lighter twin so links stay readable on graphite */
+  --accent-ink: #241a09; /* dark glyph sitting ON the amber button           */
+  --accent-ring: rgb(222 159 63 / .30);
+  --danger: #e5534b;
+  --danger-wash: rgb(229 83 75 / .14);
+  --danger-border: rgb(229 83 75 / .45);
+  --ok: #57ab5a;       /* muted green for "Copied!" — no glow, ever          */
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-  color-scheme: dark;  /* the native date picker turns night too             */
+  color-scheme: dark;  /* the native date picker matches too                 */
 }
-::selection { background: rgb(109 124 255 / .35); }
-body { font-family: system-ui, sans-serif; margin: 0; color: var(--body); -webkit-font-smoothing: antialiased;
-  /* moonlight: one soft indigo glow rising behind the header */
-  background: radial-gradient(55rem 26rem at 50% -8rem, rgb(109 124 255 / .16), transparent 70%) var(--canvas); }
+::selection { background: rgb(222 159 63 / .32); }
+body { font-family: system-ui, sans-serif; margin: 0; background: var(--canvas); color: var(--body); -webkit-font-smoothing: antialiased; }
 main { max-width: 40rem; margin: 4rem auto; padding: 0 1.25rem; }
 
-/* brand header: glowing mark + eyebrow — the app looks ALIVE in the dark */
+/* brand header: a flat amber tile + a quiet label — no gradients anywhere */
 header { display: flex; align-items: center; gap: .8rem; }
-.mark { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: .65rem; background: var(--accent); color: #0a0d16; font-size: 1.15rem; font-weight: 600; box-shadow: 0 0 24px -4px rgb(109 124 255 / .55); }
-.eyebrow { margin: 0 0 .1rem; font-size: .6875rem; font-weight: 600; text-transform: uppercase; letter-spacing: .14em; color: var(--accent-text); }
-h1 { font-size: 1.5rem; font-weight: 600; letter-spacing: -.02em; color: var(--ink); margin: 0; }
-h2 { font-size: 1.05rem; font-weight: 600; letter-spacing: -.01em; color: var(--ink); margin: 0 0 .35rem; }
+.mark { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: .55rem; background: var(--accent); color: var(--accent-ink); font-size: 1.15rem; font-weight: 600; }
+.eyebrow { margin: 0 0 .1rem; font-size: .6875rem; font-weight: 600; text-transform: uppercase; letter-spacing: .12em; color: var(--muted); }
+h1 { font-size: 1.5rem; font-weight: 600; letter-spacing: -.01em; color: var(--ink); margin: 0; }
+h2 { font-size: 1.05rem; font-weight: 600; color: var(--ink); margin: 0 0 .35rem; }
 .tagline { color: var(--muted); font-size: .9375rem; margin: .5rem 0 1.5rem; }
 .hint { color: var(--muted); font-size: .875rem; line-height: 1.5; margin: 0 0 1rem; }
 
-/* panels at night: shadows barely exist in the dark, so panels get a lit
-   top EDGE (inset highlight) plus depth — stone catching moonlight */
-.panel { margin-top: 1.5rem; padding: 1.15rem 1.25rem; background: var(--surface); border: 1px solid var(--border); border-radius: .875rem; box-shadow: inset 0 1px 0 rgb(255 255 255 / .04), 0 16px 40px -20px rgb(0 0 0 / .65); }
+/* panels: flat + bordered. In the dark, big soft shadows are theater;
+   a hairline and a lightness step say the same thing like an adult */
+.panel { margin-top: 1.5rem; padding: 1.15rem 1.25rem; background: var(--surface); border: 1px solid var(--border); border-radius: .6rem; }
 section.panel { margin-top: 1.25rem; }
 
 form { display: flex; gap: .5rem; margin-top: 0; }
@@ -608,39 +609,41 @@ form { display: flex; gap: .5rem; margin-top: 0; }
    main action, so the panel reads "one thing, plus an option" */
 form.custom-row { margin-top: .85rem; padding-top: .85rem; border-top: 1px solid var(--border); }
 
-/* inputs are cut INTO the panel (darker than their surroundings); focus
-   paints a soft indigo ring — keyboard users always know where they are */
-input[type="text"] { flex: 1; padding: .6rem .8rem; font-size: .9375rem; color: var(--ink); background: var(--well); border: 1px solid var(--border-strong); border-radius: .5rem; }
+/* inputs are cut INTO the panel (darker than their surroundings); a soft
+   amber ring on focus tells keyboard users exactly where they are */
+input[type="text"] { flex: 1; padding: .6rem .8rem; font-size: .9375rem; color: var(--ink); background: var(--well); border: 1px solid var(--border-strong); border-radius: .45rem; }
 input[type="text"]::placeholder { color: var(--faint); }
 input[type="text"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 
-/* buttons: indigo glow = the one action; ghost = everything else */
-button { padding: .55rem .9rem; font-size: .875rem; font-weight: 600; border: 1px solid transparent; border-radius: .5rem; background: var(--accent); color: #0a0d16; cursor: pointer; transition: background-color .15s ease, border-color .15s ease, color .15s ease, box-shadow .15s ease; }
-button:hover { background: #8590ff; box-shadow: 0 0 24px -6px rgb(109 124 255 / .6); }
+/* buttons: amber = the one action; ghost = everything else; weight 500,
+   not 600 — shouting bold is another tell */
+button { padding: .55rem .9rem; font-size: .875rem; font-weight: 500; border: 1px solid transparent; border-radius: .45rem; background: var(--accent); color: var(--accent-ink); cursor: pointer; transition: background-color .12s ease, border-color .12s ease, color .12s ease; }
+button:hover { background: #e8ad55; }
 button:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-ring); }
-form.custom-row button, button.qr, button.expiry { background: transparent; border-color: var(--border-strong); color: var(--body); font-weight: 500; }
-form.custom-row button:hover, button.qr:hover, button.expiry:hover { background: var(--wash); border-color: var(--muted); color: var(--ink); box-shadow: none; }
+form.custom-row button, button.qr, button.expiry { background: transparent; border-color: var(--border-strong); color: var(--body); }
+form.custom-row button:hover, button.qr:hover, button.expiry:hover { background: var(--wash); border-color: var(--muted); color: var(--ink); }
 button.qr, button.expiry { padding: .3rem .65rem; font-size: .8125rem; }
-button.copied, button.copied:hover { background: var(--ok); color: #06281c; border-color: transparent; box-shadow: 0 0 20px -6px rgb(52 211 153 / .55); }
-/* Delete whispers: plain red text until hovered, then a red haze */
-button.delete { background: transparent; border-color: transparent; color: var(--danger); font-weight: 500; }
-button.delete:hover { background: var(--danger-wash); border-color: var(--danger-border); box-shadow: none; }
+button.copied, button.copied:hover { background: var(--ok); color: #0d2410; border-color: transparent; }
+/* Delete whispers: plain red text until hovered, then a faint red haze */
+button.delete { background: transparent; border-color: transparent; color: var(--danger); }
+button.delete:hover { background: var(--danger-wash); border-color: var(--danger-border); }
 
-.error { color: #fca5a5; font-size: .875rem; font-weight: 500; margin: .85rem 0 0; }
+.error { color: #ef948c; font-size: .875rem; font-weight: 500; margin: .85rem 0 0; }
 
 /* the empty state is a real state — designed, not an afterthought sentence */
-.empty { margin: 0; padding: 1.4rem 1rem; text-align: center; color: var(--muted); font-size: .875rem; border: 1px dashed var(--border-strong); border-radius: .625rem; background: var(--well); }
+.empty { margin: 0; padding: 1.4rem 1rem; text-align: center; color: var(--muted); font-size: .875rem; border: 1px dashed var(--border-strong); border-radius: .5rem; background: var(--well); }
 
-/* rows live INSIDE panels, recessed as darker wells; hover brings them up */
+/* rows sit inside panels as darker wells; hover lifts them one calm step */
 .options, .links { list-style: none; margin: 0; padding: 0; }
-.options li, .links li { padding: .7rem .9rem; border: 1px solid var(--border); border-radius: .625rem; margin-bottom: .5rem; background: var(--well); transition: border-color .15s ease, background-color .15s ease; }
+.options li, .links li { padding: .7rem .9rem; border: 1px solid var(--border); border-radius: .5rem; margin-bottom: .5rem; background: var(--well); transition: border-color .12s ease, background-color .12s ease; }
 .options li:hover, .links li:hover { border-color: var(--border-strong); background: var(--surface); }
 .options li:last-child, .links li:last-child { margin-bottom: 0; }
 .options li { display: flex; align-items: center; gap: .75rem; }
-/* the short link chip: monospace, indigo — and it faintly GLOWS on hover */
+/* the short link chip: monospace amber, underlined on hover — no glow,
+   the glow is exactly what we just threw out */
 .options a, .links a { flex: 1; font-family: var(--mono); font-size: .875rem; color: var(--accent-text); text-decoration: none; word-break: break-all; }
-.options a:hover, .links a:hover { text-decoration: underline; text-underline-offset: 3px; text-shadow: 0 0 12px rgb(109 124 255 / .6); }
-.kind { font-size: .6875rem; color: var(--muted); text-transform: uppercase; letter-spacing: .08em; border: 1px solid var(--border); border-radius: 999px; padding: .15rem .5rem; white-space: nowrap; }
+.options a:hover, .links a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.kind { font-size: .6875rem; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; white-space: nowrap; }
 
 /* "Your links" rows (ticket 3): row 1 = short link + kind + delete, then the
    original URL and the "made at" time as quiet detail lines */
@@ -654,7 +657,7 @@ button.delete:hover { background: var(--danger-wash); border-color: var(--danger
 .expiry-row input[type="date"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
 .expiry-state { color: var(--muted); font-size: .75rem; }
 /* deliberately NOT themed: phones scan dark-on-light codes reliably */
-.qr-code { display: block; margin-top: .65rem; width: 9rem; height: 9rem; padding: .5rem; background: #fff; border: 1px solid var(--border); border-radius: .625rem; box-shadow: 0 0 24px -10px rgb(109 124 255 / .4); }
+.qr-code { display: block; margin-top: .65rem; width: 9rem; height: 9rem; padding: .5rem; background: #fff; border: 1px solid var(--border); border-radius: .5rem; }
 
 /* the honest footer: one faint line about where your data actually lives */
 footer { margin: 2.5rem 0 1rem; text-align: center; color: var(--faint); font-size: .75rem; }
