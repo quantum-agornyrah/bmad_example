@@ -3,7 +3,7 @@ title: 'Timebox & go paper'
 type: feature
 ticket: 4
 created: '2026-12-08'
-status: built
+status: done
 baseline_revision: '5dd246c1982487d604ab40fc100fbbdaf4647e88'
 route: full
 route_source: auto

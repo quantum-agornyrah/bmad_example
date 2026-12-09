@@ -988,3 +988,27 @@ test('GET /api/info answers 200 with the LAN base URL on the live port, or null 
     assert.equal(Number(new URL(body.base).port), server.address().port);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Retrospective remediation 2026-12-08: a URL with characters wider than
+// latin-1 (a Japanese path, an emoji…) used to make the 302's location
+// HEADER throw — every visit to such a link answered 500 forever.
+// locationHeader now percent-encodes only when it must.
+// ---------------------------------------------------------------------------
+
+test('GET a link whose URL has non-latin1 characters redirects safely (was: 500 forever)', async (t) => {
+  const store = {};
+  const { server, base } = await startApp(store);
+  teardown(t, server);
+
+  const saved = await shorten(base, 'https://example.com/日本語', 'jp');
+  assert.equal(saved.status, 200); // the URL itself is valid — saving works
+  assert.equal(store.jp.longUrl, 'https://example.com/日本語'); // stored as pasted
+
+  const redirect = await fetch(`${base}/jp`, { redirect: 'manual' });
+  assert.equal(redirect.status, 302); // used to be 500 — the header threw
+  assert.equal(redirect.headers.get('location'), 'https://example.com/%E6%97%A5%E6%9C%AC%E8%AA%9E');
+  // only the HEADER is encoded; the store keeps the URL byte-for-byte as pasted
+  const again = await fetch(`${base}/jp`, { redirect: 'manual' });
+  assert.equal(again.status, 302); // every later visit answers too
+});

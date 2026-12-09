@@ -3,7 +3,7 @@ title: 'Shorten & share'
 type: feature
 ticket: 1
 created: '2026-12-07'
-status: built
+status: done
 baseline_revision: 275e44f7ae103ea24d22f4b64db425d806870c2b
 route: full
 route_source: pinned

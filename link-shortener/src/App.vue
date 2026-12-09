@@ -456,27 +456,36 @@ function fallbackCopy(text) {
 
 <template>
   <main>
-    <h1>Shorten &amp; share</h1>
-    <p class="hint">Paste a long URL and get 3 short links to share.</p>
+    <header>
+      <span class="mark" aria-hidden="true">→</span>
+      <div>
+        <p class="eyebrow">Link shortener</p>
+        <h1>Shorten &amp; share</h1>
+      </div>
+    </header>
+    <p class="tagline">Paste a long URL and get 3 short links to share.</p>
 
-    <form @submit="submit">
-      <input v-model="url" type="text"
-             placeholder="https://example.com/a/very/long/path"
-             autocomplete="off" spellcheck="false" autofocus>
-      <button type="submit">Shorten</button>
-    </form>
+    <!-- the command panel: everything you DO lives in one lifted card -->
+    <div class="panel">
+      <form @submit="submit">
+        <input v-model="url" type="text"
+               placeholder="https://example.com/a/very/long/path"
+               autocomplete="off" spellcheck="false" autofocus>
+        <button type="submit">Shorten</button>
+      </form>
 
-    <!-- own <form> per row, so Enter in either field submits only that row -->
-    <form class="custom-row" @submit="submitCustom">
-      <input v-model="customName" type="text"
-             placeholder="your own name, e.g. myproject"
-             autocomplete="off" spellcheck="false">
-      <button type="submit">Use that name</button>
-    </form>
+      <!-- own <form> per row, so Enter in either field submits only that row -->
+      <form class="custom-row" @submit="submitCustom">
+        <input v-model="customName" type="text"
+               placeholder="your own name, e.g. myproject"
+               autocomplete="off" spellcheck="false">
+        <button type="submit">Use that name</button>
+      </form>
 
-    <p v-if="errorVisible" class="error">{{ error }}</p>
+      <p v-if="errorVisible" class="error">{{ error }}</p>
+    </div>
 
-    <section v-if="options.length">
+    <section v-if="options.length" class="panel">
       <h2>Your short links</h2>
       <p class="hint">
         Copy the one you like — copying is what saves it as a real link.
@@ -497,7 +506,7 @@ function fallbackCopy(text) {
 
     <!-- ticket 3: every live link, read from GET /api/links, newest first;
          ticket 4 adds the per-row expiry controls and the QR button -->
-    <section class="your-links">
+    <section class="your-links panel">
       <h2>Your links</h2>
       <p class="hint">
         Every link this app has made, newest first. Deleting one stops its
@@ -505,7 +514,7 @@ function fallbackCopy(text) {
         A date stops the link at the end of that day instead, and QR shows a
         code a phone on the same Wi-Fi can scan.
       </p>
-      <p v-if="!links.length" class="hint">Nothing here yet — shorten a URL above.</p>
+      <p v-if="!links.length" class="empty">Nothing here yet — shorten a URL above.</p>
       <ul class="links">
         <li v-for="link in links" :key="link.short">
           <div class="link-row">
@@ -531,45 +540,130 @@ function fallbackCopy(text) {
         </li>
       </ul>
     </section>
+
+    <footer>everything lives in data/links.json on this machine</footer>
   </main>
 </template>
 
 <style>
-body { font-family: system-ui, sans-serif; margin: 0; background: #fafafa; color: #222; }
-main { max-width: 40rem; margin: 3rem auto; padding: 0 1rem; }
-h1 { font-size: 1.6rem; }
-form { display: flex; gap: .5rem; }
-form.custom-row { margin-top: .5rem; }
-input[type="text"] { flex: 1; padding: .6rem .75rem; font-size: 1rem; border: 1px solid #ccc; border-radius: .5rem; }
-button { padding: .6rem 1rem; font-size: 1rem; border: 1px solid transparent; border-radius: .5rem; background: #2563eb; color: #fff; cursor: pointer; }
-button:hover { background: #1d4ed8; }
-button.copied { background: #16a34a; }
-.error { color: #b91c1c; margin: .75rem 0 0; }
-.hint { color: #666; font-size: .9rem; }
-section { margin-top: 1.5rem; }
-.options { list-style: none; margin: 0; padding: 0; }
-.options li { display: flex; align-items: center; gap: .75rem; padding: .6rem .75rem; border: 1px solid #e5e5e5; border-radius: .5rem; margin-bottom: .5rem; background: #fff; }
-.options a { flex: 1; color: #2563eb; text-decoration: none; word-break: break-all; }
-.options a:hover { text-decoration: underline; }
-.kind { font-size: .75rem; color: #888; text-transform: uppercase; letter-spacing: .05em; }
+/* ---------------------------------------------------------------------------
+   THE DESIGN — "night desk". Third theme the same day, and the lesson is the
+   point: the user looked at the dark indigo version (radial glow, glowing
+   buttons, gradient brand mark) and said "too dark and AI generated" — and
+   was RIGHT. That recipe — pure-black canvas + indigo accent + glows — is
+   the fingerprint of every AI-made UI. This theme removes the fingerprint:
+   - WARM graphite, not void-black: like a code editor at night, not a
+     gaming site. Warm grays read "made by a person"; blue-blacks read slop.
+   - ZERO gradients, ZERO glows, ZERO text-shadows. Flat surfaces, honest
+     hairlines. Depth comes from lightness steps, not from lights.
+   - ONE accent: warm amber — the color of real terminals. Used for the
+     primary button, links, and the mark. Nothing else gets color.
+   - Quiet details stay: monospace link chips, ghost helper buttons, Delete
+     whispers red, one designed empty state, the honest footer.
+   - QR code stays WHITE on purpose: scanners read dark-on-light.
+   - All colors are variables — every theme ever rejected is in git, and
+     the whole personality of the app lives in the twelve lines below.
+   --------------------------------------------------------------------------- */
+:root {
+  --canvas: #24272e;   /* warm graphite page — dark, but never black        */
+  --surface: #2b2f37;  /* panels: one step lighter, like a desk tray         */
+  --well: #1e2127;     /* recessed fills: rows inside panels, inputs         */
+  --wash: #343943;     /* hover fills                                        */
+  --border: #3a3f4a;   /* honest hairlines — the only decoration             */
+  --border-strong: #4a505d;
+  --ink: #ecebe8;      /* headings: slightly WARM white, never pure #fff     */
+  --body: #cbc9c5;
+  --muted: #9d9a95;
+  --faint: #75736e;
+  --accent: #de9f3f;   /* the amber terminal glow — the one color in the app */
+  --accent-text: #e6b566; /* lighter twin so links stay readable on graphite */
+  --accent-ink: #241a09; /* dark glyph sitting ON the amber button           */
+  --accent-ring: rgb(222 159 63 / .30);
+  --danger: #e5534b;
+  --danger-wash: rgb(229 83 75 / .14);
+  --danger-border: rgb(229 83 75 / .45);
+  --ok: #57ab5a;       /* muted green for "Copied!" — no glow, ever          */
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  color-scheme: dark;  /* the native date picker matches too                 */
+}
+::selection { background: rgb(222 159 63 / .32); }
+body { font-family: system-ui, sans-serif; margin: 0; background: var(--canvas); color: var(--body); -webkit-font-smoothing: antialiased; }
+main { max-width: 40rem; margin: 4rem auto; padding: 0 1.25rem; }
+
+/* brand header: a flat amber tile + a quiet label — no gradients anywhere */
+header { display: flex; align-items: center; gap: .8rem; }
+.mark { display: grid; place-items: center; width: 2.5rem; height: 2.5rem; border-radius: .55rem; background: var(--accent); color: var(--accent-ink); font-size: 1.15rem; font-weight: 600; }
+.eyebrow { margin: 0 0 .1rem; font-size: .6875rem; font-weight: 600; text-transform: uppercase; letter-spacing: .12em; color: var(--muted); }
+h1 { font-size: 1.5rem; font-weight: 600; letter-spacing: -.01em; color: var(--ink); margin: 0; }
+h2 { font-size: 1.05rem; font-weight: 600; color: var(--ink); margin: 0 0 .35rem; }
+.tagline { color: var(--muted); font-size: .9375rem; margin: .5rem 0 1.5rem; }
+.hint { color: var(--muted); font-size: .875rem; line-height: 1.5; margin: 0 0 1rem; }
+
+/* panels: flat + bordered. In the dark, big soft shadows are theater;
+   a hairline and a lightness step say the same thing like an adult */
+.panel { margin-top: 1.5rem; padding: 1.15rem 1.25rem; background: var(--surface); border: 1px solid var(--border); border-radius: .6rem; }
+section.panel { margin-top: 1.25rem; }
+
+form { display: flex; gap: .5rem; margin-top: 0; }
+/* the custom-name row is a SECONDARY mode: a hairline separates it from the
+   main action, so the panel reads "one thing, plus an option" */
+form.custom-row { margin-top: .85rem; padding-top: .85rem; border-top: 1px solid var(--border); }
+
+/* inputs are cut INTO the panel (darker than their surroundings); a soft
+   amber ring on focus tells keyboard users exactly where they are */
+input[type="text"] { flex: 1; padding: .6rem .8rem; font-size: .9375rem; color: var(--ink); background: var(--well); border: 1px solid var(--border-strong); border-radius: .45rem; }
+input[type="text"]::placeholder { color: var(--faint); }
+input[type="text"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+
+/* buttons: amber = the one action; ghost = everything else; weight 500,
+   not 600 — shouting bold is another tell */
+button { padding: .55rem .9rem; font-size: .875rem; font-weight: 500; border: 1px solid transparent; border-radius: .45rem; background: var(--accent); color: var(--accent-ink); cursor: pointer; transition: background-color .12s ease, border-color .12s ease, color .12s ease; }
+button:hover { background: #e8ad55; }
+button:focus-visible { outline: none; box-shadow: 0 0 0 3px var(--accent-ring); }
+form.custom-row button, button.qr, button.expiry { background: transparent; border-color: var(--border-strong); color: var(--body); }
+form.custom-row button:hover, button.qr:hover, button.expiry:hover { background: var(--wash); border-color: var(--muted); color: var(--ink); }
+button.qr, button.expiry { padding: .3rem .65rem; font-size: .8125rem; }
+button.copied, button.copied:hover { background: var(--ok); color: #0d2410; border-color: transparent; }
+/* Delete whispers: plain red text until hovered, then a faint red haze */
+button.delete { background: transparent; border-color: transparent; color: var(--danger); }
+button.delete:hover { background: var(--danger-wash); border-color: var(--danger-border); }
+
+.error { color: #ef948c; font-size: .875rem; font-weight: 500; margin: .85rem 0 0; }
+
+/* the empty state is a real state — designed, not an afterthought sentence */
+.empty { margin: 0; padding: 1.4rem 1rem; text-align: center; color: var(--muted); font-size: .875rem; border: 1px dashed var(--border-strong); border-radius: .5rem; background: var(--well); }
+
+/* rows sit inside panels as darker wells; hover lifts them one calm step */
+.options, .links { list-style: none; margin: 0; padding: 0; }
+.options li, .links li { padding: .7rem .9rem; border: 1px solid var(--border); border-radius: .5rem; margin-bottom: .5rem; background: var(--well); transition: border-color .12s ease, background-color .12s ease; }
+.options li:hover, .links li:hover { border-color: var(--border-strong); background: var(--surface); }
+.options li:last-child, .links li:last-child { margin-bottom: 0; }
+.options li { display: flex; align-items: center; gap: .75rem; }
+/* the short link chip: monospace amber, underlined on hover — no glow,
+   the glow is exactly what we just threw out */
+.options a, .links a { flex: 1; font-family: var(--mono); font-size: .875rem; color: var(--accent-text); text-decoration: none; word-break: break-all; }
+.options a:hover, .links a:hover { text-decoration: underline; text-underline-offset: 3px; }
+.kind { font-size: .6875rem; color: var(--faint); text-transform: uppercase; letter-spacing: .06em; white-space: nowrap; }
+
 /* "Your links" rows (ticket 3): row 1 = short link + kind + delete, then the
    original URL and the "made at" time as quiet detail lines */
-.links { list-style: none; margin: 0; padding: 0; }
-.links li { padding: .6rem .75rem; border: 1px solid #e5e5e5; border-radius: .5rem; margin-bottom: .5rem; background: #fff; }
 .link-row { display: flex; align-items: center; gap: .75rem; }
-.links a { flex: 1; color: #2563eb; text-decoration: none; word-break: break-all; }
-.links a:hover { text-decoration: underline; }
-.links .target { margin: .35rem 0 0; color: #666; font-size: .85rem; word-break: break-all; }
-.links .when { margin: .15rem 0 0; color: #888; font-size: .8rem; }
-button.delete { background: #b91c1c; }
-button.delete:hover { background: #991b1b; }
+.links .target { margin: .4rem 0 0; color: var(--muted); font-size: .8125rem; word-break: break-all; }
+.links .when { margin: .15rem 0 0; color: var(--faint); font-size: .75rem; }
+
 /* ticket 4 row extras: quiet expiry controls under the link + a QR button */
-.expiry-row { display: flex; align-items: center; gap: .5rem; margin-top: .45rem; flex-wrap: wrap; }
-.expiry-row input[type="date"] { padding: .3rem .5rem; font-size: .85rem; border: 1px solid #ccc; border-radius: .4rem; background: #fff; color: #222; }
-button.qr { background: #0d9488; }
-button.qr:hover { background: #0f766e; }
-button.expiry { padding: .3rem .7rem; font-size: .85rem; background: #475569; }
-button.expiry:hover { background: #334155; }
-.expiry-state { color: #888; font-size: .8rem; }
-.qr-code { display: block; margin-top: .5rem; width: 9rem; height: 9rem; padding: .35rem; background: #fff; border: 1px solid #e5e5e5; border-radius: .5rem; }
+.expiry-row { display: flex; align-items: center; gap: .5rem; margin-top: .55rem; flex-wrap: wrap; }
+.expiry-row input[type="date"] { padding: .3rem .5rem; font-size: .8125rem; border: 1px solid var(--border-strong); border-radius: .4rem; background: var(--well); color: var(--body); }
+.expiry-row input[type="date"]:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-ring); }
+.expiry-state { color: var(--muted); font-size: .75rem; }
+/* deliberately NOT themed: phones scan dark-on-light codes reliably */
+.qr-code { display: block; margin-top: .65rem; width: 9rem; height: 9rem; padding: .5rem; background: #fff; border: 1px solid var(--border); border-radius: .5rem; }
+
+/* the honest footer: one faint line about where your data actually lives */
+footer { margin: 2.5rem 0 1rem; text-align: center; color: var(--faint); font-size: .75rem; }
+
+/* respect people whose systems ask for less motion */
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+}
 </style>
