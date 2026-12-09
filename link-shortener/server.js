@@ -16,20 +16,27 @@
 //        POST   /api/shorten       → answer 3 short link PROPOSALS — or save 1
 //                             under your own name, if you send a `custom`
 //                             field (Vue form; only custom saves on the spot)
+//        
 //        POST   /api/links         → save the ONE link the client proposes —
 //                             clicking "Copy" on a proposal is what commits it
+//        
 //        GET    /api/links         → list every live link (the "Your links"
 //                             section of the Vue app reads this)
+//        
 //        DELETE /api/links/<short> → retire one link; its visitors then get
 //                             a "this link is no longer active" page
+//        
 //        POST   /api/links/<short>/expiry
 //                             → set or clear a link's expiry date (ticket 4:
 //                             a link whose date has passed shows a "this link
 //                             has expired" page instead of redirecting)
-//        GET    /api/info          → the LAN base URL the app turns into QR
+//        
+//        GET    /api/info     → the LAN base URL the app turns into QR
 //                             codes, so a phone on the same Wi-Fi knows what
 //                             address to encode
+//        
 //        GET  /<short>      → 302 redirect to the long URL (the whole point)
+//        
 //        GET  / or /assets/… → hand out the built Vue app from dist/
 //
 // The four Node building blocks used here:

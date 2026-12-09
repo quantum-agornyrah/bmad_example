@@ -23,6 +23,29 @@ const { createServer, loadStore, DATA_FILE } = require(path.join(__dirname, '..'
 const PORT = 3000; // fixed, so short links are predictable: http://localhost:3000/<short>
 let server = null; // the running HTTP server (also used for cleanup on quit)
 
+function createWindow() {
+  // Create the browser window.
+  const win = new BrowserWindow({
+    width: 900,
+    height: 700,
+    title: 'Link Shortener',
+    webPreferences: {
+      // These two are the safe defaults, written out loud for clarity:
+      // the page gets NO direct Node access, and the world inside the page
+      // is isolated from Electron internals.
+      nodeIntegration: false,
+      contextIsolation: true,
+      // ...and no preload script ON PURPOSE: the page is a plain web app
+      // that talks to the server with fetch, exactly like any visitor's
+      // browser does. One code path for you and for everyone else — so
+      // there is nothing for a preload/IPC bridge to add.
+    },
+  });
+  // Load from the server, not from a file:// path — same origin as the API,
+  // no CORS, and the window doubles as proof the server really serves the UI.
+  win.loadURL(`http://localhost:${PORT}`);
+}
+
 // Electron isn't ready to create windows until this promise resolves —
 // everything happens inside it.
 app.whenReady().then(async () => {
@@ -50,25 +73,7 @@ app.whenReady().then(async () => {
     return;
   }
 
-  const win = new BrowserWindow({
-    width: 960,
-    height: 720,
-    title: 'Link Shortener',
-    webPreferences: {
-      // These two are the safe defaults, written out loud for clarity:
-      // the page gets NO direct Node access, and the world inside the page
-      // is isolated from Electron internals.
-      nodeIntegration: false,
-      contextIsolation: true,
-      // ...and no preload script ON PURPOSE: the page is a plain web app
-      // that talks to the server with fetch, exactly like any visitor's
-      // browser does. One code path for you and for everyone else — so
-      // there is nothing for a preload/IPC bridge to add.
-    },
-  });
-  // Load from the server, not from a file:// path — same origin as the API,
-  // no CORS, and the window doubles as proof the server really serves the UI.
-  win.loadURL(`http://localhost:${PORT}`);
+  createWindow();
 });
 
 // Single-window app: closing the window quits the app — and the server goes
